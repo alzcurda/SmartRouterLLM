@@ -1,0 +1,54 @@
+# Smart Router LLM + Ollama — Docker Compose reproducible (compatible con CasaOS)
+#
+# Uso:
+#   1. Copia `.env.example` -> `.env`, `config/models.example.yaml` -> `config/models.yaml`
+#      y `config/policies.example.yaml` -> `config/policies.yaml`.
+#   2. Ejecuta: `docker compose -f docker/docker-compose.yml --env-file .env up -d --build`
+#
+# Seguridad:
+#   - Ollama NO publica puertos al exterior: solo es accesible en la red Docker interna.
+#   - Smart Router LLM solo publica 127.0.0.1:8080 por defecto (ajustable vía SMART_ROUTER_BIND).
+
+services:
+  smart-router-llm:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: smart-router-llm
+    restart: unless-stopped
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      SMART_ROUTER_HOST: 0.0.0.0
+      SMART_ROUTER_PORT: 8080
+      SMART_ROUTER_MODELS_CONFIG: /app/config/models.yaml
+      SMART_ROUTER_POLICIES_CONFIG: /app/config/policies.yaml
+      SMART_ROUTER_DB_PATH: /app/data/smart_router.db
+      OLLAMA_BASE_URL: http://ollama:11434
+    ports:
+      - "${SMART_ROUTER_BIND:-127.0.0.1:8080}:8080"
+    volumes:
+      - ../config:/app/config:ro
+      - ../data:/app/data
+    depends_on:
+      - ollama
+    networks:
+      - smart_router_net
+    mem_limit: 256m
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: smart-router-ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    networks:
+      - smart_router_net
+
+networks:
+  smart_router_net:
+    driver: bridge
+
+volumes:
+  ollama_models:
