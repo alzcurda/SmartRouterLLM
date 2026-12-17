@@ -109,7 +109,7 @@ models:
   - id: gemini-fast
     enabled: false  # Activar cuando se configure GEMINI_API_KEY y se verifique el modelo vigente
     provider: gemini
-    provider_model: "PLACEHOLDER_GEMINI_FAST_MODEL"  # Verificar ID vigente en Google AI Studio
+    provider_model: "PLACEHOLDER_GEMINI_FAST_MODEL"  # p. ej. gemini-3.8-flash (verificar ID vigente en Google AI Studio)
     model_name_status: unverified
     cost:
       type: per_token
