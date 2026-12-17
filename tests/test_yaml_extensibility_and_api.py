@@ -21,10 +21,32 @@ def test_example_yaml_configs_load_cleanly() -> None:
     assert len(registry.models) >= 4
     assert "auto" in policies.aliases
     assert "auto-private" in policies.aliases
-    # Verify placeholder cloud models keep unverified flag
+    # Verify placeholder cloud models keep unverified flag and infer defaults
     gemini = registry.get_model("gemini-fast")
     assert gemini is not None
     assert gemini.has_unverified_data is True
+    assert gemini.resolved_endpoint == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert gemini.resolved_auth.type == "bearer_env"
+    assert gemini.resolved_auth.env_var == "GEMINI_API_KEY"
+
+
+def test_single_shared_api_key_auth_without_apps_list() -> None:
+    """With apps=[], SMART_ROUTER_API_KEY authenticates requests as default app."""
+    from smart_router_llm.api.auth import resolve_app_from_token
+
+    policies = load_policies("config/policies.example.yaml")
+    assert policies.apps == []
+    matched = resolve_app_from_token(
+        "shared-key-123",
+        policies,
+        env={"SMART_ROUTER_API_KEY": "shared-key-123"},
+    )
+    assert matched is not None
+    assert matched.name == "default"
+    assert (
+        resolve_app_from_token("wrong", policies, env={"SMART_ROUTER_API_KEY": "shared-key-123"})
+        is None
+    )
 
 
 @pytest.mark.asyncio

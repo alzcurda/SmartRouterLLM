@@ -115,10 +115,8 @@ telemetry:
   full_payload_ttl_days: 30
   include_response_metadata_by_default: true
 
-# Aplicaciones autorizadas (API keys propias referenciadas por variable de entorno)
-apps:
-  - name: default
-    api_key_env: SMART_ROUTER_DEFAULT_API_KEY
-    default_privacy: public
-    default_priority: balanced
-    include_response_metadata: true
+# Clave única de acceso por defecto:
+# En Fases 1-2 todos los clientes comparten SMART_ROUTER_API_KEY (o SMART_ROUTER_DEFAULT_API_KEY)
+# desde `.env`, sin necesidad de declarar aplicaciones aquí.
+# En Fase 4 la gestión multiusuario/multiherramienta pasará a SQLite.
+apps: []

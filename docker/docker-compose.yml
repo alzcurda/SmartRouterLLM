@@ -1,13 +1,18 @@
-# Smart Router LLM + Ollama — Docker Compose reproducible (compatible con CasaOS)
+# Smart Router LLM + Ollama — Docker Compose reproducible para DACNAS (CasaOS)
+#
+# Puertos DACNAS verificados:
+#   8080 (qBittorrent), 8085 (market-advisor), 8086 (professional-advisor),
+#   8087 (crowd-radar) -> Smart Router LLM usa el puerto libre 8088.
+#
+# Redes:
+#   - `smart_router_net`: red interna aislada compartida únicamente con Ollama.
+#   - `proxy-network`: red externa de DACNAS para que market-advisor,
+#     professional-advisor, crowd-radar y NPM lleguen a `http://smart-router-llm:8088`.
 #
 # Uso:
-#   1. Copia `.env.example` -> `.env`, `config/models.example.yaml` -> `config/models.yaml`
-#      y `config/policies.example.yaml` -> `config/policies.yaml`.
-#   2. Ejecuta: `docker compose -f docker/docker-compose.yml --env-file .env up -d --build`
-#
-# Seguridad:
-#   - Ollama NO publica puertos al exterior: solo es accesible en la red Docker interna.
-#   - Smart Router LLM solo publica 127.0.0.1:8080 por defecto (ajustable vía SMART_ROUTER_BIND).
+#   docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+
+name: smart-router-llm
 
 services:
   smart-router-llm:
@@ -21,13 +26,14 @@ services:
         required: false
     environment:
       SMART_ROUTER_HOST: 0.0.0.0
-      SMART_ROUTER_PORT: 8080
+      SMART_ROUTER_PORT: 8088
       SMART_ROUTER_MODELS_CONFIG: /app/config/models.yaml
       SMART_ROUTER_POLICIES_CONFIG: /app/config/policies.yaml
       SMART_ROUTER_DB_PATH: /app/data/smart_router.db
       OLLAMA_BASE_URL: http://ollama:11434
+      TZ: Europe/Madrid
     ports:
-      - "${SMART_ROUTER_BIND:-127.0.0.1:8080}:8080"
+      - "${SMART_ROUTER_BIND:-8088}:8088"
     volumes:
       - ../config:/app/config:ro
       - ../data:/app/data
@@ -35,20 +41,51 @@ services:
       - ollama
     networks:
       - smart_router_net
+      - proxy-network
     mem_limit: 256m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   ollama:
     image: ollama/ollama:latest
     container_name: smart-router-ollama
     restart: unless-stopped
+    environment:
+      TZ: Europe/Madrid
     volumes:
       - ollama_models:/root/.ollama
     networks:
       - smart_router_net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 networks:
   smart_router_net:
     driver: bridge
+  proxy-network:
+    external: true
 
 volumes:
   ollama_models:
+
+x-casaos:
+  architectures:
+    - amd64
+  main: smart-router-llm
+  author: dacnas
+  category: Utilities
+  description:
+    en_us: Lightweight OpenAI-compatible AI model router (Ollama local + cloud APIs).
+    es_es: Router ligero de modelos de IA compatible con OpenAI (Ollama local + APIs cloud).
+  developer: alzcurda
+  title:
+    en_us: Smart Router LLM
+    es_es: Smart Router LLM
+  index: /healthz
+  port_map: "8088"

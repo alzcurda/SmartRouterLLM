@@ -24,16 +24,21 @@ def resolve_app_from_token(
     policies: PoliciesConfig,
     env: dict[str, str] | None = None,
 ) -> AuthenticatedApp | None:
-    """Match a bearer token against configured app keys using constant-time comparison."""
+    """Match a bearer token against configured app keys or the shared single-key env vars."""
     source = env if env is not None else os.environ
     apps: list[AppClientConfig] = list(policies.apps)
     if not apps:
         apps = [
             AppClientConfig(
                 name="default",
+                api_key_env="SMART_ROUTER_API_KEY",
+                include_response_metadata=policies.telemetry.include_response_metadata_by_default,
+            ),
+            AppClientConfig(
+                name="default",
                 api_key_env="SMART_ROUTER_DEFAULT_API_KEY",
                 include_response_metadata=policies.telemetry.include_response_metadata_by_default,
-            )
+            ),
         ]
 
     for app_cfg in apps:
@@ -43,6 +48,14 @@ def resolve_app_from_token(
                 name=app_cfg.name,
                 include_response_metadata=app_cfg.include_response_metadata,
             )
+
+    # Also allow the shared single key SMART_ROUTER_API_KEY if set in the environment
+    shared = source.get("SMART_ROUTER_API_KEY", "").strip()
+    if shared and hmac.compare_digest(token, shared):
+        return AuthenticatedApp(
+            name="default",
+            include_response_metadata=policies.telemetry.include_response_metadata_by_default,
+        )
     return None
 
 

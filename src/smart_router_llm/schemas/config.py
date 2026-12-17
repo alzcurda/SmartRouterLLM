@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -133,6 +134,22 @@ class LimitsConfig(BaseModel):
     timeout_s: float = Field(default=120.0, gt=0.0)
 
 
+_DEFAULT_PROVIDER_ENDPOINTS: dict[str, str] = {
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
+}
+
+_DEFAULT_PROVIDER_AUTH: dict[
+    str, tuple[Literal["none", "bearer_env", "anthropic_key_env"], str | None]
+] = {
+    "ollama": ("none", None),
+    "gemini": ("bearer_env", "GEMINI_API_KEY"),
+    "openai": ("bearer_env", "OPENAI_API_KEY"),
+    "anthropic": ("anthropic_key_env", "ANTHROPIC_API_KEY"),
+}
+
+
 class ModelEntry(BaseModel):
     """Single model definition in models.yaml."""
 
@@ -140,11 +157,11 @@ class ModelEntry(BaseModel):
 
     id: str = Field(min_length=1, max_length=128)
     enabled: bool = True
-    provider: Literal["ollama", "openai_compatible", "anthropic"]
+    provider: Literal["ollama", "gemini", "openai", "openai_compatible", "anthropic"]
     provider_model: str = Field(min_length=1)
     model_name_status: VerificationStatus = VerificationStatus.UNVERIFIED
-    endpoint: str = Field(min_length=1)
-    auth: AuthConfig = Field(default_factory=AuthConfig)
+    endpoint: str | None = None
+    auth: AuthConfig | None = None
     cost: CostConfig
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     capabilities: CapabilitiesConfig
@@ -153,8 +170,20 @@ class ModelEntry(BaseModel):
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
 
     @model_validator(mode="after")
-    def _apply_safe_privacy_defaults(self) -> ModelEntry:
-        """Apply privacy-by-design defaults: cloud models only accept public unless explicit."""
+    def _apply_provider_and_privacy_defaults(self) -> ModelEntry:
+        """Infer default endpoint/auth for known providers and enforce safe privacy defaults."""
+        if not self.endpoint:
+            if self.provider == "ollama":
+                self.endpoint = os.environ.get("OLLAMA_BASE_URL", "http://ollama:11434")
+            elif self.provider in _DEFAULT_PROVIDER_ENDPOINTS:
+                self.endpoint = _DEFAULT_PROVIDER_ENDPOINTS[self.provider]
+            else:
+                raise ValueError(f"endpoint is required for provider={self.provider!r}")
+
+        if self.auth is None:
+            auth_type, env_var = _DEFAULT_PROVIDER_AUTH.get(self.provider, ("none", None))
+            self.auth = AuthConfig(type=auth_type, env_var=env_var)
+
         if self.privacy.allowed_levels is None:
             if self.cost.type == CostType.FREE_LOCAL:
                 self.privacy.allowed_levels = [
@@ -165,6 +194,18 @@ class ModelEntry(BaseModel):
             else:
                 self.privacy.allowed_levels = [PrivacyLevel.PUBLIC]
         return self
+
+    @property
+    def resolved_endpoint(self) -> str:
+        """Return non-null endpoint after validation."""
+        assert self.endpoint is not None
+        return self.endpoint
+
+    @property
+    def resolved_auth(self) -> AuthConfig:
+        """Return non-null auth config after validation."""
+        assert self.auth is not None
+        return self.auth
 
     @property
     def allowed_privacy_levels(self) -> set[PrivacyLevel]:
@@ -410,7 +451,7 @@ class RuntimeSettings(BaseSettings):
     )
 
     host: str = "0.0.0.0"
-    port: int = 8080
+    port: int = 8088
     log_level: str = "INFO"
     models_config: str = "config/models.yaml"
     policies_config: str = "config/policies.yaml"

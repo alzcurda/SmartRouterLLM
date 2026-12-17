@@ -134,8 +134,8 @@ class OllamaAdapter(ProviderAdapter):
         model: ModelEntry,
         request: ChatCompletionRequest,
     ) -> ProviderResult:
-        url = f"{model.endpoint.rstrip('/')}/api/chat"
-        headers = resolve_auth_headers(model.auth)
+        url = f"{model.resolved_endpoint.rstrip('/')}/api/chat"
+        headers = resolve_auth_headers(model.resolved_auth)
         payload = self._build_payload(model, request, stream=False)
 
         started = time.perf_counter()
@@ -184,8 +184,8 @@ class OllamaAdapter(ProviderAdapter):
         request: ChatCompletionRequest,
         completion_id: str,
     ) -> AsyncIterator[str]:
-        url = f"{model.endpoint.rstrip('/')}/api/chat"
-        headers = resolve_auth_headers(model.auth)
+        url = f"{model.resolved_endpoint.rstrip('/')}/api/chat"
+        headers = resolve_auth_headers(model.resolved_auth)
         payload = self._build_payload(model, request, stream=True)
         created = int(time.time())
 

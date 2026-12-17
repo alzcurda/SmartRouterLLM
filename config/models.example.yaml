@@ -104,16 +104,13 @@ models:
 
   # ---------------------------------------------------------------------------
   # 2. Proveedores cloud de pago por token — Coste per_token
+  #    Nota: `provider: gemini` infiere automáticamente endpoint oficial y GEMINI_API_KEY
   # ---------------------------------------------------------------------------
   - id: gemini-fast
     enabled: false  # Activar cuando se configure GEMINI_API_KEY y se verifique el modelo vigente
-    provider: openai_compatible
+    provider: gemini
     provider_model: "PLACEHOLDER_GEMINI_FAST_MODEL"  # Verificar ID vigente en Google AI Studio
     model_name_status: unverified
-    endpoint: "https://generativelanguage.googleapis.com/v1beta/openai"
-    auth:
-      type: bearer_env
-      env_var: GEMINI_API_KEY
     cost:
       type: per_token
       currency: USD

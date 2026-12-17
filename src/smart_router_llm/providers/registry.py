@@ -13,9 +13,12 @@ class ProviderRegistry:
     """Extensible registry of provider adapters."""
 
     def __init__(self, client: httpx.AsyncClient) -> None:
+        openai_compat = OpenAICompatibleAdapter(client)
         self._adapters: dict[str, ProviderAdapter] = {
             "ollama": OllamaAdapter(client),
-            "openai_compatible": OpenAICompatibleAdapter(client),
+            "gemini": openai_compat,
+            "openai": openai_compat,
+            "openai_compatible": openai_compat,
         }
 
     def register(self, provider_name: str, adapter: ProviderAdapter) -> None:

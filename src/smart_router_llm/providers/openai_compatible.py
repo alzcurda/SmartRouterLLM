@@ -58,10 +58,10 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         model: ModelEntry,
         request: ChatCompletionRequest,
     ) -> ProviderResult:
-        url = f"{model.endpoint.rstrip('/')}/chat/completions"
+        url = f"{model.resolved_endpoint.rstrip('/')}/chat/completions"
         headers = {
             "Content-Type": "application/json",
-            **resolve_auth_headers(model.auth),
+            **resolve_auth_headers(model.resolved_auth),
         }
         payload = self._build_payload(model, request, stream=False)
 
@@ -118,10 +118,10 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         completion_id: str,
     ) -> AsyncIterator[str]:
         del completion_id  # Upstream SSE stream already carries chunk IDs
-        url = f"{model.endpoint.rstrip('/')}/chat/completions"
+        url = f"{model.resolved_endpoint.rstrip('/')}/chat/completions"
         headers = {
             "Content-Type": "application/json",
-            **resolve_auth_headers(model.auth),
+            **resolve_auth_headers(model.resolved_auth),
         }
         payload = self._build_payload(model, request, stream=True)
 

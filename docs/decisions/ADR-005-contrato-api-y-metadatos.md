@@ -25,11 +25,11 @@ Los clientes iniciales son aplicaciones propias (workers batch) y, potencialment
 
 *(Endpoints adicionales como `/v1/embeddings` o `/v1/completions` se habilitarán en iteraciones posteriores solo cuando exista necesidad real, manteniendo la arquitectura extensible).*
 
-### 2. Autenticación por aplicación
+### 2. Autenticación
 
 - Todas las rutas `/v1/*` requieren `Authorization: Bearer <SMART_ROUTER_API_KEY>`.
-- Cada clave propia configurada (por variables de entorno / fichero de claves fuera de Git) se asocia a una identidad `app` (y opcionalmente a su política/presupuesto por defecto).
-- Así, incluso un cliente OpenAI estándar que no envíe el campo `smart_router.app` queda contabilizado correctamente por aplicación.
+- **Fases 1–2 (despliegue sencillo):** una **única clave compartida** (`SMART_ROUTER_API_KEY`, con soporte heredado para `SMART_ROUTER_DEFAULT_API_KEY`) para todos los clientes del entorno. Cada cliente puede seguir enviando opcionalmente `smart_router.app` o `X-SmartRouter-App` para etiquetar su consumo en logs.
+- **Fase 4 (multiusuario / multiherramienta):** gestión dinámica de múltiples claves/clientes persistida en **SQLite** (no en YAML).
 
 ### 3. Modelos virtuales y modo *passthrough*
 
