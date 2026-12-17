@@ -447,3 +447,40 @@ async def test_encrypted_sqlite_provider_api_key_discovery_routing_and_update(
             assert (
                 discover_route.calls.last.request.headers["authorization"] == f"Bearer {secret_key}"
             )
+
+            # 6. Overwriting / rotating the API key updates SQLite & hot-reloads registered models
+            rotated_key = "AIzaSyRotatedNewKey99"
+            r_rot = await client.post(
+                "/v1/router/providers",
+                headers=auth_headers,
+                json={
+                    "provider_id": "gemini-vault",
+                    "name": "Gemini Vault Renovado",
+                    "adapter_type": "gemini",
+                    "api_key": rotated_key,
+                },
+            )
+            assert r_rot.status_code == 201
+            rotated = r_rot.json()
+            assert rotated["auth_secret_prefix"] == "AIzaS...99"
+            assert rotated_key not in r_rot.text
+
+            r_disc3 = await client.get(
+                "/v1/router/providers/gemini-vault/discover", headers=auth_headers
+            )
+            assert r_disc3.status_code == 200
+            assert (
+                discover_route.calls.last.request.headers["authorization"]
+                == f"Bearer {rotated_key}"
+            )
+
+            r_chat2 = await client.post(
+                "/v1/chat/completions",
+                headers=auth_headers,
+                json={
+                    "model": "auto",
+                    "messages": [{"role": "user", "content": "Di OK rotado"}],
+                },
+            )
+            assert r_chat2.status_code == 200
+            assert chat_route.calls.last.request.headers["authorization"] == f"Bearer {rotated_key}"

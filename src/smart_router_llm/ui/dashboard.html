@@ -285,6 +285,7 @@
           <button id="toggleNewProviderBtn" class="primary small">+ Nuevo API Gateway</button>
         </div>
         <div id="newProviderForm" class="hidden" style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 14px;">
+          <div id="providerFormTitle" style="font-weight: 600; font-size: 0.92rem; margin-bottom: 10px;">Nuevo API Gateway</div>
           <div class="grid" style="margin-bottom: 10px;">
             <div>
               <label class="kpi-label">Nombre del Gateway</label>
@@ -305,18 +306,19 @@
               <input id="provEndpoint" placeholder="Automático según adaptador" />
             </div>
             <div>
-              <label class="kpi-label">API Key del proveedor (cifrada en SQLite)</label>
+              <label id="provApiKeyLabel" class="kpi-label">API Key del proveedor (cifrada en SQLite)</label>
               <input id="provApiKey" type="password" autocomplete="off" placeholder="Pega la API key (vacío en ollama)" />
             </div>
           </div>
           <div class="row" style="justify-content: space-between;">
-            <span class="kpi-label">Se cifra en reposo con <code>SMART_ROUTER_API_KEY</code>; nunca vuelve a mostrarse en claro ni requiere editar <code>.env</code>.</span>
+            <span id="provFormHint" class="kpi-label">Se cifra en reposo con <code>SMART_ROUTER_API_KEY</code>; nunca vuelve a mostrarse en claro ni requiere editar <code>.env</code>.</span>
             <div class="row">
               <button id="cancelProviderBtn" class="small">Cancelar</button>
               <button id="saveProviderBtn" class="primary small">Guardar API Gateway</button>
             </div>
           </div>
         </div>
+        <div id="providerActionMsg" class="kpi-label" style="margin-bottom: 8px;"></div>
         <div style="overflow-x:auto;">
           <table>
             <thead>
@@ -327,7 +329,7 @@
                 <th data-tip="Estado de la API key del gateway: cifrada en SQLite con SMART_ROUTER_API_KEY, cargada desde .env o sin clave en Ollama local.">Credencial</th>
                 <th data-tip="Niveles de privacidad permitidos por defecto al registrar modelos de este gateway (los datos private/restricted nunca salen a cloud).">Privacidad</th>
                 <th data-tip="Número de modelos disponibles detectados en el gateway (y cuántos tienes ya registrados/seleccionados en Smart Router).">Modelos disponibles</th>
-                <th data-tip="Consultar los modelos disponibles en vivo en el gateway o eliminar el gateway.">Acciones</th>
+                <th data-tip="Consultar los modelos disponibles en vivo en el gateway, editar su configuración o sobrescribir su API key cifrada, o eliminar el gateway.">Acciones</th>
               </tr>
             </thead>
             <tbody id="providersBody"></tbody>
@@ -604,6 +606,8 @@
 
     let currentDiscoverProviderId = null;
     let currentDiscoverItems = [];
+    let providersById = {};
+    let editingProviderId = null;
 
     async function loadModelsAndLearning() {
       const [pData, mData, sData, qData] = await Promise.all([
@@ -612,6 +616,9 @@
         apiFetch('/v1/router/shadow/summary').then(r => r.json()),
         apiFetch('/v1/router/queue').then(r => r.json()),
       ]);
+
+      providersById = {};
+      for (const p of (pData.providers || [])) providersById[p.provider_id] = p;
 
       document.getElementById('providersBody').innerHTML = (pData.providers || []).map(p => {
         const availLabel = p.available_models_count !== null && p.available_models_count !== undefined
@@ -636,6 +643,7 @@
           <td><div>${availLabel}</div><div class="kpi-label">${regLabel}</div></td>
           <td class="row">
             <button class="primary small" onclick="discoverProvider('${esc(p.provider_id)}','${esc(p.name)}','${esc(p.adapter_type)}')">Descubrir modelos</button>
+            <button class="small" onclick="editProvider('${esc(p.provider_id)}')">Editar</button>
             <button class="danger small" onclick="deleteProvider('${esc(p.provider_id)}')">Borrar</button>
           </td>
         </tr>
@@ -829,10 +837,59 @@
 
     document.getElementById('discoverFilter').addEventListener('input', renderDiscoveredTable);
 
+    function resetProviderForm() {
+      editingProviderId = null;
+      document.getElementById('providerFormTitle').textContent = 'Nuevo API Gateway';
+      document.getElementById('provName').value = '';
+      document.getElementById('provAdapter').value = 'gemini';
+      document.getElementById('provEndpoint').value = '';
+      document.getElementById('provApiKey').value = '';
+      document.getElementById('provApiKeyLabel').textContent = 'API Key del proveedor (cifrada en SQLite)';
+      document.getElementById('provApiKey').placeholder = 'Pega la API key (vacío en ollama)';
+      document.getElementById('provFormHint').innerHTML =
+        'Se cifra en reposo con <code>SMART_ROUTER_API_KEY</code>; nunca vuelve a mostrarse en claro ni requiere editar <code>.env</code>.';
+      document.getElementById('saveProviderBtn').textContent = 'Guardar API Gateway';
+    }
+
+    window.editProvider = function(providerId) {
+      const p = providersById[providerId];
+      if (!p) return;
+      editingProviderId = p.provider_id;
+      document.getElementById('providerFormTitle').textContent = `Editando API Gateway: ${p.name} (${p.provider_id})`;
+      document.getElementById('provName').value = p.name || '';
+      document.getElementById('provAdapter').value = p.adapter_type || 'gemini';
+      document.getElementById('provEndpoint').value = p.endpoint || '';
+      document.getElementById('provApiKey').value = '';
+      if (p.adapter_type === 'ollama') {
+        document.getElementById('provApiKeyLabel').textContent = 'API Key (no necesaria en Ollama)';
+        document.getElementById('provApiKey').placeholder = 'Dejar vacío en Ollama local';
+        document.getElementById('provFormHint').textContent = 'Editando gateway local; guarda para aplicar los cambios en caliente.';
+      } else {
+        document.getElementById('provApiKeyLabel').textContent = 'Nueva API Key (sobrescribe la guardada en SQLite)';
+        const curPrefix = p.auth_secret_prefix ? `actual: ${p.auth_secret_prefix}` : 'sin clave cifrada';
+        document.getElementById('provApiKey').placeholder = `Pega nueva API key (${curPrefix}) o deja vacío para mantener`;
+        document.getElementById('provFormHint').innerHTML =
+          'Si pegas una nueva API key, <strong>sobrescribe</strong> la cifrada en SQLite y se aplica al instante a todos sus modelos. Si la dejas vacía, se conserva la actual.';
+      }
+      document.getElementById('saveProviderBtn').textContent = 'Guardar cambios';
+      const formEl = document.getElementById('newProviderForm');
+      formEl.classList.remove('hidden');
+      formEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      document.getElementById('provApiKey').focus();
+    };
+
     document.getElementById('toggleNewProviderBtn').addEventListener('click', () => {
-      document.getElementById('newProviderForm').classList.toggle('hidden');
+      const formEl = document.getElementById('newProviderForm');
+      if (editingProviderId !== null) {
+        resetProviderForm();
+        formEl.classList.remove('hidden');
+      } else {
+        resetProviderForm();
+        formEl.classList.toggle('hidden');
+      }
     });
     document.getElementById('cancelProviderBtn').addEventListener('click', () => {
+      resetProviderForm();
       document.getElementById('newProviderForm').classList.add('hidden');
     });
     document.getElementById('saveProviderBtn').addEventListener('click', async () => {
@@ -841,26 +898,37 @@
       const endpoint = document.getElementById('provEndpoint').value.trim() || null;
       const api_key = document.getElementById('provApiKey').value.trim() || null;
       if (!name) { alert('Indica un nombre para el API Gateway.'); return; }
+      const existing = editingProviderId ? providersById[editingProviderId] : null;
       const body = { name, adapter_type, endpoint };
+      if (editingProviderId) body.provider_id = editingProviderId;
       if (adapter_type === 'ollama') {
         body.auth_type = 'none';
       } else if (api_key) {
         body.api_key = api_key;
+      } else if (existing && existing.credential_configured) {
+        // Keep existing credential in SQLite/.env when only editing name/endpoint
       } else {
         alert('Introduce la API key del proveedor (se guardará cifrada en SQLite).');
         return;
       }
+      const wasEditing = Boolean(editingProviderId);
       const resp = await apiFetch('/v1/router/providers', {
         method: 'POST',
         body: JSON.stringify(body),
       });
       const data = await resp.json();
       if (!resp.ok) { alert('Error: ' + (data.detail || resp.status)); return; }
+      resetProviderForm();
       document.getElementById('newProviderForm').classList.add('hidden');
-      document.getElementById('provName').value = '';
-      document.getElementById('provEndpoint').value = '';
-      document.getElementById('provApiKey').value = '';
-      document.getElementById('learningActionMsg').textContent = `Gateway '${data.name}' guardado con credencial cifrada en SQLite.`;
+      let msg;
+      if (wasEditing && api_key) {
+        msg = `API Key de '${data.name}' sobrescrita y cifrada en SQLite (${data.auth_secret_prefix || 'ok'}) con recarga en caliente.`;
+      } else if (wasEditing) {
+        msg = `Gateway '${data.name}' actualizado correctamente (credencial conservada).`;
+      } else {
+        msg = `Gateway '${data.name}' guardado en SQLite.`;
+      }
+      document.getElementById('providerActionMsg').textContent = msg;
       await loadAll();
     });
 
