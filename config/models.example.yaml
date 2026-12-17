@@ -1,0 +1,247 @@
+# Smart Router LLM — Ejemplo de Registro de Modelos (Prototipo Fase 0)
+#
+# Copia este fichero a `config/models.yaml` y ajusta los modelos reales que tengas disponibles.
+# IMPORTANTE:
+# - Nunca escribas API keys en este fichero; usa siempre `auth.env_var`.
+# - Todos los precios, nombres de modelo cloud y velocidades de este ejemplo son
+#   plantillas ilustrativas marcadas explícitamente como `unverified`. Verifícalos
+#   o mídelos en tu entorno antes de confiar en las estimaciones.
+
+schema_version: 1
+
+models:
+  # ---------------------------------------------------------------------------
+  # 1. Modelos locales en Ollama (CPU Intel N150) — Coste free_local
+  # ---------------------------------------------------------------------------
+  - id: ollama-small-4b
+    enabled: true
+    provider: ollama
+    provider_model: "PLACEHOLDER_OLLAMA_4B_TAG"  # p. ej. qwen2.5:3b / gemma3:4b (verificar tags instalados en Ollama)
+    model_name_status: unverified
+    endpoint: "${OLLAMA_BASE_URL:-http://ollama:11434}"
+    auth:
+      type: none
+    cost:
+      type: free_local
+      currency: EUR
+      verification_status: verified
+    privacy:
+      allowed_levels: [public, private, restricted]
+    capabilities:
+      max_context_tokens: 32768
+      max_output_tokens: 4096
+      json_mode: true
+      strict_json_schema: true
+      tool_calling: true
+      streaming: true
+      vision: false
+      strong_languages: [es, en]
+      verification_status: unverified
+    performance:
+      # Valores ilustrativos; se calibrarán con métricas reales de Ollama (/api/chat)
+      prefill_tokens_per_s: { min: 8.0, expected: 15.0, max: 25.0 }
+      decode_tokens_per_s: { min: 4.0, expected: 7.0, max: 11.0 }
+      base_latency_s: { min: 0.2, expected: 0.5, max: 1.5 }
+      cold_load_s: { min: 3.0, expected: 8.0, max: 20.0 }
+      verification_status: unverified
+    quality_profile:
+      default: 0.50
+      by_task:
+        classification: 0.65
+        summarization: 0.55
+        extraction: 0.50
+        writing: 0.50
+        code: 0.45
+        reasoning: 0.40
+      verification_status: unverified
+    limits:
+      max_concurrency: 1
+      timeout_s: 1800
+
+  - id: ollama-medium-9b
+    enabled: true
+    provider: ollama
+    provider_model: "PLACEHOLDER_OLLAMA_9B_TAG"  # p. ej. qwen3:8b / gemma2:9b (verificar tags instalados en Ollama)
+    model_name_status: unverified
+    endpoint: "${OLLAMA_BASE_URL:-http://ollama:11434}"
+    auth:
+      type: none
+    cost:
+      type: free_local
+      currency: EUR
+      verification_status: verified
+    privacy:
+      allowed_levels: [public, private, restricted]
+    capabilities:
+      max_context_tokens: 32768
+      max_output_tokens: 4096
+      json_mode: true
+      strict_json_schema: true
+      tool_calling: true
+      streaming: true
+      vision: false
+      strong_languages: [es, en]
+      verification_status: unverified
+    performance:
+      prefill_tokens_per_s: { min: 3.0, expected: 6.0, max: 10.0 }
+      decode_tokens_per_s: { min: 1.5, expected: 3.0, max: 5.0 }
+      base_latency_s: { min: 0.3, expected: 0.8, max: 2.0 }
+      cold_load_s: { min: 8.0, expected: 18.0, max: 35.0 }
+      verification_status: unverified
+    quality_profile:
+      default: 0.68
+      by_task:
+        classification: 0.78
+        summarization: 0.72
+        extraction: 0.70
+        writing: 0.68
+        code: 0.65
+        reasoning: 0.62
+      verification_status: unverified
+    limits:
+      max_concurrency: 1
+      timeout_s: 3600
+
+  # ---------------------------------------------------------------------------
+  # 2. Proveedores cloud de pago por token — Coste per_token
+  # ---------------------------------------------------------------------------
+  - id: gemini-fast
+    enabled: false  # Activar cuando se configure GEMINI_API_KEY y se verifique el modelo vigente
+    provider: openai_compatible
+    provider_model: "PLACEHOLDER_GEMINI_FAST_MODEL"  # Verificar ID vigente en Google AI Studio
+    model_name_status: unverified
+    endpoint: "https://generativelanguage.googleapis.com/v1beta/openai"
+    auth:
+      type: bearer_env
+      env_var: GEMINI_API_KEY
+    cost:
+      type: per_token
+      currency: USD
+      input_per_1m_tokens: 0.0   # UNVERIFIED: rellenar con tarifa vigente oficial
+      output_per_1m_tokens: 0.0  # UNVERIFIED: rellenar con tarifa vigente oficial
+      verification_status: unverified
+    privacy:
+      # Por defecto, ningún modelo cloud recibe datos private/restricted
+      allowed_levels: [public]
+    capabilities:
+      max_context_tokens: 1000000
+      max_output_tokens: 8192
+      json_mode: true
+      strict_json_schema: true
+      tool_calling: true
+      streaming: true
+      vision: true
+      strong_languages: [es, en]
+      verification_status: unverified
+    performance:
+      prefill_tokens_per_s: { min: 2000.0, expected: 5000.0, max: 10000.0 }
+      decode_tokens_per_s: { min: 60.0, expected: 120.0, max: 200.0 }
+      base_latency_s: { min: 0.4, expected: 1.0, max: 2.5 }
+      cold_load_s: { min: 0.0, expected: 0.0, max: 0.0 }
+      verification_status: unverified
+    quality_profile:
+      default: 0.82
+      by_task:
+        extraction: 0.85
+        summarization: 0.84
+        classification: 0.88
+        code: 0.80
+        reasoning: 0.78
+      verification_status: unverified
+    limits:
+      max_concurrency: 5
+      requests_per_minute: 60
+      timeout_s: 120
+
+  - id: claude-strong
+    enabled: false  # Activar cuando se configure ANTHROPIC_API_KEY y se verifique el modelo vigente
+    provider: anthropic
+    provider_model: "PLACEHOLDER_CLAUDE_MODEL"  # Verificar ID vigente en Anthropic Docs
+    model_name_status: unverified
+    endpoint: "https://api.anthropic.com"
+    auth:
+      type: anthropic_key_env
+      env_var: ANTHROPIC_API_KEY
+    cost:
+      type: per_token
+      currency: USD
+      input_per_1m_tokens: 0.0   # UNVERIFIED: rellenar con tarifa vigente oficial
+      output_per_1m_tokens: 0.0  # UNVERIFIED: rellenar con tarifa vigente oficial
+      verification_status: unverified
+    privacy:
+      allowed_levels: [public]
+    capabilities:
+      max_context_tokens: 200000
+      max_output_tokens: 8192
+      json_mode: true
+      strict_json_schema: true
+      tool_calling: true
+      streaming: true
+      vision: true
+      strong_languages: [es, en]
+      verification_status: unverified
+    performance:
+      prefill_tokens_per_s: { min: 1500.0, expected: 3500.0, max: 8000.0 }
+      decode_tokens_per_s: { min: 40.0, expected: 75.0, max: 120.0 }
+      base_latency_s: { min: 0.6, expected: 1.5, max: 3.5 }
+      cold_load_s: { min: 0.0, expected: 0.0, max: 0.0 }
+      verification_status: unverified
+    quality_profile:
+      default: 0.94
+      by_task:
+        reasoning: 0.95
+        code: 0.95
+        extraction: 0.94
+        writing: 0.93
+        summarization: 0.92
+      verification_status: unverified
+    limits:
+      max_concurrency: 3
+      requests_per_minute: 30
+      timeout_s: 180
+
+  # ---------------------------------------------------------------------------
+  # 3. Ejemplo de proveedor con cuota/suscripción — Coste subscription_quota
+  # ---------------------------------------------------------------------------
+  - id: example-quota-model
+    enabled: false
+    provider: openai_compatible
+    provider_model: "PLACEHOLDER_QUOTA_MODEL"
+    model_name_status: unverified
+    endpoint: "https://api.example.com/v1"
+    auth:
+      type: bearer_env
+      env_var: EXAMPLE_QUOTA_API_KEY
+    cost:
+      type: subscription_quota
+      currency: EUR
+      marginal_cost_per_request: 0.0
+      quota:
+        unit: requests  # requests | tokens
+        limit: 1000
+        reset_window: daily  # daily | monthly | rolling_hours
+      verification_status: unverified
+    privacy:
+      allowed_levels: [public]
+    capabilities:
+      max_context_tokens: 128000
+      max_output_tokens: 4096
+      json_mode: true
+      strict_json_schema: false
+      tool_calling: true
+      streaming: true
+      vision: false
+      strong_languages: [es, en]
+      verification_status: unverified
+    performance:
+      prefill_tokens_per_s: { min: 1000.0, expected: 2500.0, max: 5000.0 }
+      decode_tokens_per_s: { min: 30.0, expected: 60.0, max: 100.0 }
+      base_latency_s: { min: 0.5, expected: 1.2, max: 3.0 }
+      cold_load_s: { min: 0.0, expected: 0.0, max: 0.0 }
+      verification_status: unverified
+    quality_profile:
+      default: 0.78
+      verification_status: unverified
+    limits:
+      max_concurrency: 2
+      timeout_s: 120

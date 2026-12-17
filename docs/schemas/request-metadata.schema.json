@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://smart-router-llm.local/schemas/request-metadata.schema.json",
+  "title": "Smart Router LLM — Metadatos de petición y respuesta de estimación",
+  "description": "Esquema prototipo (Fase 0) para el campo opcional `smart_router` en /v1/chat/completions y la respuesta de `mode: estimate` / `mode: confirm`.",
+  "type": "object",
+  "$defs": {
+    "Range": {
+      "type": "object",
+      "required": ["min", "expected", "max"],
+      "properties": {
+        "min": { "type": "number", "minimum": 0 },
+        "expected": { "type": "number", "minimum": 0 },
+        "max": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "RequestMetadata": {
+      "type": "object",
+      "description": "Objeto opcional enviado bajo la clave `smart_router` en el cuerpo de POST /v1/chat/completions (o equivalente vía cabeceras X-SmartRouter-*).",
+      "properties": {
+        "app": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Aplicación de origen (si se omite, se deduce de la API key de Smart Router LLM)."
+        },
+        "tag": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Etiqueta libre para agrupar métricas y costes por flujo o caso de uso."
+        },
+        "privacy": {
+          "type": "string",
+          "enum": ["public", "private", "restricted"],
+          "default": "public",
+          "description": "Nivel de privacidad. `private` y `restricted` nunca se envían a modelos no autorizados."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["cost", "speed", "quality", "balanced"],
+          "default": "balanced",
+          "description": "Criterio principal de optimización para la puntuación de candidatos."
+        },
+        "task_type": {
+          "type": "string",
+          "enum": [
+            "extraction",
+            "summarization",
+            "reasoning",
+            "writing",
+            "code",
+            "classification",
+            "general"
+          ],
+          "description": "Pista opcional del tipo de tarea; si se omite, el analizador la infiere."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["auto", "estimate", "confirm"],
+          "default": "auto",
+          "description": "`auto` ejecuta; `estimate` devuelve tabla de opciones sin ejecutar; `confirm` solicita aprobación si supera umbrales."
+        },
+        "max_cost_eur": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Techo máximo de coste estimado aceptable para esta petición (en EUR)."
+        },
+        "max_latency_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Latencia máxima estimada aceptable (en segundos)."
+        },
+        "min_quality": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Calidad mínima esperada (0.0 a 1.0) en el perfil del modelo."
+        },
+        "allow_escalation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Permite reintentar automáticamente con el siguiente candidato si falla proveedor o validación."
+        },
+        "expected_output_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Pista opcional de tokens de salida esperados para afinar la estimación de coste y tiempo."
+        },
+        "validation": {
+          "type": "object",
+          "description": "Comprobaciones adicionales declarativas aplicadas a la respuesta antes de aceptarla.",
+          "properties": {
+            "require_non_empty": { "type": "boolean", "default": true },
+            "min_chars": { "type": "integer", "minimum": 0 },
+            "require_valid_json": { "type": "boolean", "default": false },
+            "json_schema": { "type": "object" },
+            "verify_literal_evidence": {
+              "type": "object",
+              "description": "Comprueba que las citas literales devueltas por el modelo existan en el texto de entrada.",
+              "properties": {
+                "field_path": { "type": "string", "description": "Ruta JSON del campo de evidencia (p. ej. `$.items[*].evidence`)." },
+                "min_match_ratio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.9 }
+              },
+              "required": ["field_path"],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "CandidateEstimate": {
+      "type": "object",
+      "required": [
+        "model_id",
+        "provider",
+        "cost_type",
+        "estimated_cost_eur",
+        "estimated_latency_s",
+        "expected_quality",
+        "score",
+        "reason",
+        "contains_unverified_assumptions"
+      ],
+      "properties": {
+        "model_id": { "type": "string" },
+        "provider": { "type": "string" },
+        "cost_type": { "type": "string", "enum": ["free_local", "per_token", "subscription_quota"] },
+        "estimated_cost_eur": { "$ref": "#/$defs/Range" },
+        "estimated_latency_s": { "$ref": "#/$defs/Range" },
+        "latency_breakdown_s": {
+          "type": "object",
+          "properties": {
+            "cold_load": { "$ref": "#/$defs/Range" },
+            "prefill": { "$ref": "#/$defs/Range" },
+            "decode": { "$ref": "#/$defs/Range" },
+            "queue_wait": { "$ref": "#/$defs/Range" }
+          },
+          "additionalProperties": false
+        },
+        "expected_quality": { "type": "number", "minimum": 0, "maximum": 1 },
+        "score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "reason": { "type": "string" },
+        "contains_unverified_assumptions": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "RejectedCandidate": {
+      "type": "object",
+      "required": ["model_id", "rule", "reason"],
+      "properties": {
+        "model_id": { "type": "string" },
+        "rule": {
+          "type": "string",
+          "enum": ["disabled", "privacy", "capability", "context_window", "budget", "quota", "max_cost", "max_latency", "min_quality"]
+        },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "EstimateResponse": {
+      "type": "object",
+      "required": ["decision_id", "status", "input_tokens_estimate", "recommended_model", "summary_es", "options", "rejected"],
+      "properties": {
+        "decision_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["estimated", "awaiting_confirmation"] },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "input_tokens_estimate": { "$ref": "#/$defs/Range" },
+        "output_tokens_estimate": { "$ref": "#/$defs/Range" },
+        "recommended_model": { "type": ["string", "null"] },
+        "summary_es": { "type": "string" },
+        "options": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CandidateEstimate" }
+        },
+        "rejected": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RejectedCandidate" }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "request_metadata": { "$ref": "#/$defs/RequestMetadata" },
+    "estimate_response": { "$ref": "#/$defs/EstimateResponse" }
+  }
+}

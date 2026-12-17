@@ -1,0 +1,124 @@
+# Smart Router LLM — Ejemplo de Políticas de Enrutado (Prototipo Fase 0)
+#
+# Copia este fichero a `config/policies.yaml` y ajusta presupuestos, alias y umbrales.
+
+schema_version: 1
+
+currency:
+  base: EUR
+  # Tipo de cambio configurable para convertir tarifas declaradas en USD a EUR
+  exchange_rates_to_base:
+    EUR: 1.0
+    USD: 0.92  # UNVERIFIED: actualizar periódicamente según cambio vigente
+  exchange_rates_status: unverified
+
+# Alias virtuales expuestos en /v1/models y aceptados en `model`
+aliases:
+  auto:
+    priority: balanced
+    privacy: public
+    description: "Equilibrio entre coste, latencia y calidad."
+  auto-cheap:
+    priority: cost
+    privacy: public
+    description: "Minimiza el coste monetario (prefiere local o cuota gratis si cumple requisitos)."
+  auto-fast:
+    priority: speed
+    privacy: public
+    description: "Minimiza el tiempo de respuesta estimado."
+  auto-best:
+    priority: quality
+    privacy: public
+    description: "Maximiza la calidad esperada dentro del presupuesto."
+  auto-private:
+    priority: balanced
+    privacy: private
+    description: "Restringe estrictamente la ejecución a modelos autorizados para datos privados."
+
+# Pesos de scoring (0.0 a 1.0, normalizados internamente por prioridad)
+scoring_weights:
+  balanced:
+    quality: 0.45
+    cost: 0.30
+    speed: 0.25
+  cost:
+    quality: 0.20
+    cost: 0.65
+    speed: 0.15
+  speed:
+    quality: 0.25
+    cost: 0.15
+    speed: 0.60
+  quality:
+    quality: 0.70
+    cost: 0.10
+    speed: 0.20
+
+# Heurísticas de complejidad y umbrales iniciales (Fase 1)
+heuristics:
+  # Tokens de entrada por encima de los cuales la tarea se considera larga
+  long_input_tokens_threshold: 4000
+  # Si el tiempo estimado en local supera este valor y privacy == public, penaliza fuerte al local salvo priority == cost
+  soft_local_latency_limit_s: 180
+  # Proporción esperada de tokens de salida por defecto cuando no se especifica max_tokens
+  default_expected_output_tokens:
+    classification: 64
+    extraction: 512
+    summarization: 400
+    reasoning: 800
+    code: 800
+    writing: 900
+    general: 512
+
+# Escalado y fallback
+escalation:
+  enabled: true
+  max_escalations: 2
+  max_total_cost_multiplier: 3.0  # Techo relativo sobre el coste estimado inicial
+  cascade_mode: false             # true = intentar siempre el candidato barato primero y escalar si falla validación
+  retry_on:
+    - provider_error
+    - timeout
+    - rate_limited
+    - invalid_json
+    - schema_violation
+    - empty_response
+    - client_validator_failed
+
+# Presupuestos globales y por aplicación (Fase 1-2)
+budgets:
+  global:
+    daily_eur: 2.00
+    monthly_eur: 25.00
+    warn_at_ratio: 0.80
+    hard_block: true
+  by_app:
+    default:
+      daily_eur: 1.00
+      monthly_eur: 15.00
+      hard_block: true
+
+# Umbrales de confirmación para `mode: confirm` (orientado a lotes de entrenamiento/evaluación y clientes que lo soliciten)
+confirmation:
+  cost_threshold_eur: 0.05
+  latency_threshold_s: 300
+  pending_ttl_s: 3600
+  # En producción (mode: auto), los errores de presupuesto/cuota devuelven error HTTP y log sin esperar aprobación externa.
+  batch_default_action: auto_approve_under_threshold  # auto_approve_under_threshold | queue_and_notify | block
+
+# Retención de contenido en telemetría (confirmada: hash_only en public/private, metadata_only en restricted)
+telemetry:
+  retention_by_privacy:
+    public: hash_only       # full | hash_only | metadata_only
+    private: hash_only      # full | hash_only | metadata_only
+    restricted: metadata_only
+  full_payload_ttl_days: 30
+  include_response_metadata_by_default: true
+
+# Aplicaciones autorizadas (API keys propias referenciadas por variable de entorno)
+apps:
+  - name: default
+    api_key_env: SMART_ROUTER_DEFAULT_API_KEY
+    default_privacy: public
+    default_priority: balanced
+    include_response_metadata: true
