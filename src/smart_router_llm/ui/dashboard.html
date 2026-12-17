@@ -96,31 +96,15 @@
     th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; white-space: nowrap; }
     th[data-tip] { cursor: help; }
-    .tip-q {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 14px;
-      height: 14px;
-      margin-left: 5px;
-      flex-shrink: 0;
-      border-radius: 50%;
-      border: 1px solid #475569;
-      color: #94a3b8;
-      font-size: 0.68rem;
-      font-weight: 700;
-      text-transform: none;
-      vertical-align: middle;
-    }
     #srTooltip {
       position: fixed;
       z-index: 9999;
       max-width: 300px;
       padding: 8px 11px;
       border-radius: 8px;
-      background: #020617;
-      border: 1px solid #475569;
-      color: #e2e8f0;
+      background: #0c1f3a;
+      border: 1px solid #38bdf8;
+      color: #f1f5f9;
       font-size: 0.8rem;
       line-height: 1.35;
       pointer-events: none;
@@ -953,16 +937,11 @@
       await loadKeys();
     });
 
-    // Initialize crisp non-clipped tooltips (+ native title fallback) on every [data-tip] header
+    // Show only the clean custom floating tooltip on [data-tip] headers (no '?' icon, no native grey title tooltip)
     (function initTooltips() {
       const tipEl = document.getElementById('srTooltip');
       document.querySelectorAll('th[data-tip]').forEach(th => {
         const text = th.getAttribute('data-tip');
-        th.setAttribute('title', text);
-        const q = document.createElement('span');
-        q.className = 'tip-q';
-        q.textContent = '?';
-        th.appendChild(q);
         th.addEventListener('mouseenter', e => {
           tipEl.textContent = text;
           tipEl.classList.remove('hidden');
