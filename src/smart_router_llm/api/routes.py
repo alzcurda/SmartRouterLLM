@@ -4,13 +4,25 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
-from smart_router_llm.api.auth import AuthenticatedApp, require_authenticated_app
+from smart_router_llm.api.auth import (
+    AuthenticatedApp,
+    generate_api_key,
+    require_admin_app,
+    require_authenticated_app,
+)
 from smart_router_llm.dispatcher.executor import RequestDispatcher, RoutingExecutionError
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.learning.calibrator import EmpiricalCalibrator
@@ -87,6 +99,21 @@ class TrainScorerRequest(BaseModel):
 
     min_samples_per_model: int = Field(default=3, ge=1)
     save_artifact: bool = True
+
+
+class CreateApiKeyRequest(BaseModel):
+    """Payload for POST /v1/router/keys."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    app_name: str = Field(min_length=1, max_length=64)
+    role: Literal["client", "admin"] = "client"
+    include_response_metadata: bool = True
+
+
+_DASHBOARD_HTML = (Path(__file__).resolve().parent.parent / "ui" / "dashboard.html").read_text(
+    encoding="utf-8"
+)
 
 
 def _ascii_safe_header(value: str, max_len: int = 240) -> str:
@@ -186,6 +213,249 @@ def _exceeds_confirmation_threshold(plan: RoutingPlan, policies: PoliciesConfig)
         best.estimated_cost_eur.expected > cfg.cost_threshold_eur
         or best.estimated_latency_s.expected > cfg.latency_threshold_s
     )
+
+
+@router.get("/", include_in_schema=False)
+async def root_redirect() -> RedirectResponse:
+    """Redirect root URL to the integrated minimal web dashboard."""
+    return RedirectResponse(url="/ui", status_code=302)
+
+
+@router.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+async def dashboard_ui() -> HTMLResponse:
+    """Serve the integrated zero-dependency HTML/CSS/JS dashboard."""
+    return HTMLResponse(content=_DASHBOARD_HTML)
+
+
+@router.get("/metrics", response_class=PlainTextResponse)
+async def prometheus_metrics(
+    http_request: Request,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> PlainTextResponse:
+    """Expose lightweight Prometheus text-format metrics for homelab monitoring."""
+    store: TelemetryStore = http_request.app.state.store
+    registry: ModelRegistryConfig = http_request.app.state.registry
+    scheduler: ModelAwareScheduler = http_request.app.state.scheduler
+
+    summary = await store.get_usage_summary()
+    totals = summary["totals"]
+    q_stats = scheduler.stats()
+    enabled_count = sum(1 for m in registry.models if m.enabled)
+
+    lines = [
+        "# HELP smart_router_requests_total Total completed routing decisions.",
+        "# TYPE smart_router_requests_total counter",
+        f"smart_router_requests_total {totals['total_requests']}",
+        "# HELP smart_router_escalations_total Total automatic model escalations.",
+        "# TYPE smart_router_escalations_total counter",
+        f"smart_router_escalations_total {totals['total_escalations']}",
+        "# HELP smart_router_cost_eur_total Cumulative spend in EUR.",
+        "# TYPE smart_router_cost_eur_total counter",
+        f"smart_router_cost_eur_total {totals['total_cost_eur']:.6f}",
+        "# HELP smart_router_queue_active Currently active in-flight model slots.",
+        "# TYPE smart_router_queue_active gauge",
+        f"smart_router_queue_active {q_stats['total_active']}",
+        "# HELP smart_router_queue_queued Currently queued requests waiting for slots.",
+        "# TYPE smart_router_queue_queued gauge",
+        f"smart_router_queue_queued {q_stats['total_queued']}",
+        "# HELP smart_router_models_enabled Enabled models in the active registry.",
+        "# TYPE smart_router_models_enabled gauge",
+        f"smart_router_models_enabled {enabled_count}",
+    ]
+    for m in summary["by_model"]:
+        mid = str(m["model_id"]).replace('"', '\\"')
+        lines.append(f'smart_router_model_requests_total{{model="{mid}"}} {m["requests"]}')
+    return PlainTextResponse(
+        content="\n".join(lines) + "\n",
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
+
+@router.get("/v1/router/alerts")
+async def router_alerts(
+    http_request: Request,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Compute live operational alerts (budgets, quotas, unverified data, escalations)."""
+    store: TelemetryStore = http_request.app.state.store
+    policies: PoliciesConfig = http_request.app.state.policies
+    registry: ModelRegistryConfig = http_request.app.state.registry
+    budget_ledger: BudgetLedger = http_request.app.state.budget_ledger
+    quota_tracker: QuotaTracker = http_request.app.state.quota_tracker
+
+    alerts: list[dict[str, str]] = []
+    now = datetime.now(UTC)
+    snap = await budget_ledger.get_snapshot(app="default", now=now)
+    g_lim = policies.budgets.global_budget
+
+    if g_lim.daily_eur and g_lim.daily_eur > 0:
+        ratio = snap.global_daily_eur / g_lim.daily_eur
+        if ratio >= 1.0:
+            alerts.append(
+                {
+                    "code": "budget_daily_exceeded",
+                    "severity": "critical",
+                    "message": (
+                        f"Presupuesto diario global alcanzado "
+                        f"({snap.global_daily_eur:.4f} / {g_lim.daily_eur:.2f} EUR)."
+                    ),
+                }
+            )
+        elif ratio >= g_lim.warn_at_ratio:
+            alerts.append(
+                {
+                    "code": "budget_daily_warning",
+                    "severity": "warning",
+                    "message": (
+                        f"Presupuesto diario al {ratio * 100:.0f}% "
+                        f"({snap.global_daily_eur:.4f} / {g_lim.daily_eur:.2f} EUR)."
+                    ),
+                }
+            )
+
+    if g_lim.monthly_eur and g_lim.monthly_eur > 0:
+        ratio = snap.global_monthly_eur / g_lim.monthly_eur
+        if ratio >= 1.0:
+            alerts.append(
+                {
+                    "code": "budget_monthly_exceeded",
+                    "severity": "critical",
+                    "message": (
+                        f"Presupuesto mensual global alcanzado "
+                        f"({snap.global_monthly_eur:.4f} / {g_lim.monthly_eur:.2f} EUR)."
+                    ),
+                }
+            )
+        elif ratio >= g_lim.warn_at_ratio:
+            alerts.append(
+                {
+                    "code": "budget_monthly_warning",
+                    "severity": "warning",
+                    "message": (
+                        f"Presupuesto mensual al {ratio * 100:.0f}% "
+                        f"({snap.global_monthly_eur:.4f} / {g_lim.monthly_eur:.2f} EUR)."
+                    ),
+                }
+            )
+
+    quotas = await quota_tracker.snapshot_all(registry.models, now=now)
+    for q in quotas.values():
+        if q.exhausted:
+            alerts.append(
+                {
+                    "code": "quota_exhausted",
+                    "severity": "warning",
+                    "message": (
+                        f"Cuota agotada en '{q.model_id}' "
+                        f"({q.used}/{q.limit} {q.unit}, ventana {q.reset_window})."
+                    ),
+                }
+            )
+
+    unverified = [m.id for m in registry.models if m.enabled and m.has_unverified_data]
+    if unverified:
+        alerts.append(
+            {
+                "code": "unverified_model_data",
+                "severity": "info",
+                "message": (
+                    "Modelos activos con tarifas o velocidades sin verificar: "
+                    + ", ".join(unverified)
+                    + "."
+                ),
+            }
+        )
+
+    today_iso = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    today_summary = await store.get_usage_summary(since_iso=today_iso)
+    tot_req = today_summary["totals"]["total_requests"]
+    tot_esc = today_summary["totals"]["total_escalations"]
+    if tot_req >= 5 and (tot_esc / tot_req) >= 0.4:
+        alerts.append(
+            {
+                "code": "high_escalation_rate",
+                "severity": "warning",
+                "message": (
+                    f"Tasa alta de escalados hoy ({tot_esc} escalados en {tot_req} peticiones)."
+                ),
+            }
+        )
+
+    return {"count": len(alerts), "alerts": alerts}
+
+
+@router.get("/v1/router/models/detail")
+async def router_models_detail(
+    http_request: Request,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Return detailed model registry metadata for the dashboard."""
+    registry: ModelRegistryConfig = http_request.app.state.registry
+    items = [
+        {
+            "id": m.id,
+            "enabled": m.enabled,
+            "provider": m.provider,
+            "provider_model": m.provider_model,
+            "cost_type": str(m.cost.type),
+            "allowed_privacy_levels": sorted(str(p) for p in m.allowed_privacy_levels),
+            "prefill_expected_tps": m.performance.prefill_tokens_per_s.expected,
+            "decode_expected_tps": m.performance.decode_tokens_per_s.expected,
+            "perf_status": str(m.performance.verification_status),
+            "quality_default": m.quality_profile.default,
+            "quality_status": str(m.quality_profile.verification_status),
+            "has_unverified_data": m.has_unverified_data,
+        }
+        for m in registry.models
+    ]
+    return {"count": len(items), "models": items}
+
+
+@router.get("/v1/router/keys")
+async def list_api_keys(
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """List DB-managed multi-app/user API keys (admin only)."""
+    store: TelemetryStore = http_request.app.state.store
+    keys = await store.list_api_keys()
+    return {"count": len(keys), "keys": keys}
+
+
+@router.post("/v1/router/keys", status_code=201)
+async def create_api_key(
+    body: CreateApiKeyRequest,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Create a new DB-managed API key; plaintext token is returned only once (admin only)."""
+    store: TelemetryStore = http_request.app.state.store
+    plaintext, prefix, digest = generate_api_key()
+    record = await store.create_api_key(
+        app_name=body.app_name,
+        key_prefix=prefix,
+        key_hash=digest,
+        role=body.role,
+        include_response_metadata=body.include_response_metadata,
+    )
+    return {**record, "api_key": plaintext}
+
+
+@router.delete("/v1/router/keys/{key_id}")
+async def revoke_api_key(
+    key_id: str,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Revoke a DB-managed API key immediately (admin only)."""
+    store: TelemetryStore = http_request.app.state.store
+    revoked = await store.revoke_api_key(key_id)
+    if not revoked:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Clave '{key_id}' no encontrada o ya revocada.",
+        )
+    return {"key_id": key_id, "status": "revoked"}
 
 
 @router.get("/healthz")

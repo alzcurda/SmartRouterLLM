@@ -113,6 +113,19 @@ CREATE TABLE IF NOT EXISTS model_calibrations (
     calibration_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS api_keys (
+    key_id TEXT PRIMARY KEY,
+    app_name TEXT NOT NULL,
+    key_prefix TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL DEFAULT 'client',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    include_response_metadata INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_used_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_decisions_created_at ON routing_decisions(created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_app_created ON routing_decisions(app, created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_model_created
@@ -122,6 +135,7 @@ CREATE INDEX IF NOT EXISTS idx_attempts_model_started ON execution_attempts(mode
 CREATE INDEX IF NOT EXISTS idx_feedback_decision_id ON feedback_labels(decision_id);
 CREATE INDEX IF NOT EXISTS idx_shadow_policy_created
     ON shadow_evaluations(candidate_policy, created_at);
+CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 """
 
 
@@ -876,3 +890,108 @@ class TelemetryStore:
                 **json.loads(row["calibration_json"]),
             }
         return result
+
+    async def create_api_key(
+        self,
+        *,
+        app_name: str,
+        key_prefix: str,
+        key_hash: str,
+        role: str = "client",
+        include_response_metadata: bool = True,
+    ) -> dict[str, Any]:
+        """Insert a hashed API key into SQLite (plaintext token is never stored)."""
+        conn = self._require_conn()
+        key_id = new_id()
+        created_at = utc_now_iso()
+        await conn.execute(
+            """
+            INSERT INTO api_keys (
+                key_id, app_name, key_prefix, key_hash, role,
+                is_active, include_response_metadata, created_at
+            ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+            """,
+            (
+                key_id,
+                app_name,
+                key_prefix,
+                key_hash,
+                role,
+                1 if include_response_metadata else 0,
+                created_at,
+            ),
+        )
+        await conn.commit()
+        return {
+            "key_id": key_id,
+            "app_name": app_name,
+            "key_prefix": key_prefix,
+            "role": role,
+            "is_active": True,
+            "include_response_metadata": include_response_metadata,
+            "created_at": created_at,
+            "revoked_at": None,
+            "last_used_at": None,
+        }
+
+    async def lookup_active_api_key(self, key_hash: str) -> dict[str, Any] | None:
+        """Look up an active API key by its SHA-256 hash and refresh last_used_at."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            """
+            SELECT key_id, app_name, role, include_response_metadata
+            FROM api_keys
+            WHERE key_hash = ? AND is_active = 1
+            """,
+            (key_hash,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        await conn.execute(
+            "UPDATE api_keys SET last_used_at = ? WHERE key_id = ?",
+            (utc_now_iso(), row["key_id"]),
+        )
+        await conn.commit()
+        return dict(row)
+
+    async def list_api_keys(self) -> list[dict[str, Any]]:
+        """List all DB-managed API keys without exposing hashes or plaintext."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            """
+            SELECT
+                key_id, app_name, key_prefix, role, is_active,
+                include_response_metadata, created_at, revoked_at, last_used_at
+            FROM api_keys
+            ORDER BY created_at DESC
+            """
+        )
+        return [
+            {
+                "key_id": str(r["key_id"]),
+                "app_name": str(r["app_name"]),
+                "key_prefix": str(r["key_prefix"]),
+                "role": str(r["role"]),
+                "is_active": bool(r["is_active"]),
+                "include_response_metadata": bool(r["include_response_metadata"]),
+                "created_at": r["created_at"],
+                "revoked_at": r["revoked_at"],
+                "last_used_at": r["last_used_at"],
+            }
+            for r in await cursor.fetchall()
+        ]
+
+    async def revoke_api_key(self, key_id: str) -> bool:
+        """Revoke an API key by id; returns True if a row was updated."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            """
+            UPDATE api_keys
+            SET is_active = 0, revoked_at = ?
+            WHERE key_id = ? AND is_active = 1
+            """,
+            (utc_now_iso(), key_id),
+        )
+        await conn.commit()
+        return cursor.rowcount > 0

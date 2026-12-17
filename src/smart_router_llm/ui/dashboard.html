@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Router LLM — Panel de Control</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #0b1220;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 24px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header h1 { margin: 0; font-size: 1.15rem; letter-spacing: 0.2px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: #1e3a5f;
+      color: var(--accent);
+    }
+    .badge.ok { background: #14532d; color: #86efac; }
+    .badge.warn { background: #451a03; color: #fcd34d; }
+    .badge.err { background: #450a0a; color: #fca5a5; }
+    .badge.muted { background: #334155; color: #cbd5e1; }
+    main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }
+    nav.tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    button {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 13px;
+      cursor: pointer;
+      font-size: 0.88rem;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #0284c7; border-color: #0284c7; font-weight: 600; }
+    button.primary:hover { background: #0369a1; }
+    button.danger { background: #7f1d1d; border-color: #991b1b; }
+    button.small { padding: 4px 9px; font-size: 0.78rem; }
+    nav.tabs button.active { background: #0284c7; border-color: #0284c7; font-weight: 600; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .card h2, .card h3 { margin: 0 0 10px; font-size: 1rem; }
+    .kpi-label { color: var(--muted); font-size: 0.8rem; }
+    .kpi-val { font-size: 1.55rem; font-weight: 700; margin-top: 4px; }
+    .bar { height: 7px; background: #0f172a; border-radius: 4px; overflow: hidden; margin-top: 8px; }
+    .bar > div { height: 100%; background: var(--accent); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
+    tr:hover td { background: rgba(56, 189, 248, 0.05); }
+    input, select, textarea {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.88rem;
+      width: 100%;
+    }
+    textarea { min-height: 88px; resize: vertical; font-family: inherit; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .alert {
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 10px;
+      border-left: 4px solid var(--warn);
+      background: rgba(245, 158, 11, 0.12);
+      font-size: 0.88rem;
+    }
+    .alert.critical { border-color: var(--err); background: rgba(239, 68, 68, 0.14); }
+    .alert.info { border-color: var(--accent); background: rgba(56, 189, 248, 0.12); }
+    .hidden { display: none !important; }
+    pre {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      font-size: 0.8rem;
+      margin: 8px 0 0;
+    }
+    .token-box {
+      background: #052e16;
+      border: 1px solid #16a34a;
+      padding: 12px;
+      border-radius: 8px;
+      margin: 12px 0;
+      word-break: break-all;
+      font-family: ui-monospace, monospace;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.82);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px;
+      width: 100%;
+      max-width: 440px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="row">
+      <h1>Smart Router LLM</h1>
+      <span id="healthBadge" class="badge muted">Conectando...</span>
+    </div>
+    <div class="row">
+      <button id="refreshBtn" class="small">Actualizar</button>
+      <button id="logoutBtn" class="small">Cambiar API Key</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="alertsBox"></div>
+
+    <nav class="tabs">
+      <button class="active" data-tab="overview">Resumen y Gasto</button>
+      <button data-tab="decisions">Decisiones</button>
+      <button data-tab="models">Modelos y Aprendizaje</button>
+      <button data-tab="estimator">Probador (Estimate)</button>
+      <button data-tab="keys">Claves API</button>
+    </nav>
+
+    <section id="tab-overview">
+      <div class="row" style="margin-bottom: 12px;">
+        <label style="color: var(--muted); font-size: 0.85rem;">Periodo:</label>
+        <select id="periodSelect" style="width: auto;">
+          <option value="today">Hoy</option>
+          <option value="month" selected>Este mes</option>
+          <option value="all">Histórico</option>
+        </select>
+      </div>
+      <div class="grid" id="kpiGrid"></div>
+      <div class="card">
+        <h3>Consumo por modelo</h3>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>Modelo</th><th>Peticiones</th><th>Tokens entrada</th><th>Tokens salida</th><th>Coste (EUR)</th><th>Latencia media</th></tr>
+            </thead>
+            <tbody id="byModelBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Consumo por aplicación</h3>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>Aplicación</th><th>Peticiones</th><th>Tokens entrada</th><th>Tokens salida</th><th>Coste (EUR)</th></tr>
+            </thead>
+            <tbody id="byAppBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-decisions" class="hidden">
+      <div class="card">
+        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+          <h3 style="margin:0;">Últimas decisiones de enrutado</h3>
+          <button id="exportBtn" class="small">Descargar JSONL</button>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Fecha (UTC)</th><th>App</th><th>Solicitado → Elegido</th><th>Privacidad</th>
+                <th>Estado</th><th>Escalados</th><th>Latencia</th><th>Coste</th><th>Etiquetar</th>
+              </tr>
+            </thead>
+            <tbody id="decisionsBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div id="decisionDetailCard" class="card hidden">
+        <div class="row" style="justify-content: space-between;">
+          <h3 style="margin:0;">Detalle de decisión</h3>
+          <button class="small" onclick="document.getElementById('decisionDetailCard').classList.add('hidden')">Cerrar</button>
+        </div>
+        <pre id="decisionDetailPre"></pre>
+      </div>
+    </section>
+
+    <section id="tab-models" class="hidden">
+      <div class="card">
+        <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+          <h3 style="margin:0;">Catálogo de modelos</h3>
+          <div class="row">
+            <button id="calibrateBtn" class="primary small">Calibrar desde SQLite</button>
+            <button id="trainBtn" class="small">Entrenar LearnedScorer</button>
+          </div>
+        </div>
+        <div id="learningActionMsg" style="margin-bottom: 10px; font-size: 0.85rem; color: var(--accent);"></div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>ID</th><th>Proveedor / Modelo</th><th>Coste</th><th>Privacidad</th><th>Prefill / Decode</th><th>Calidad</th><th>Estado</th></tr>
+            </thead>
+            <tbody id="modelsBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Shadow Mode y Cola en vivo</h3>
+        <div class="grid">
+          <div><div class="kpi-label">Shadow Mode</div><pre id="shadowPre"></pre></div>
+          <div><div class="kpi-label">Cola (ModelAwareScheduler)</div><pre id="queuePre"></pre></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-estimator" class="hidden">
+      <div class="card">
+        <h3>Probador de estimación sin coste (`mode: estimate`)</h3>
+        <div class="grid" style="margin-bottom: 10px;">
+          <div>
+            <label class="kpi-label">Modelo / Alias</label>
+            <select id="estModel">
+              <option value="auto">auto (equilibrado)</option>
+              <option value="auto-cheap">auto-cheap</option>
+              <option value="auto-fast">auto-fast</option>
+              <option value="auto-best">auto-best</option>
+              <option value="auto-private">auto-private</option>
+            </select>
+          </div>
+          <div>
+            <label class="kpi-label">Privacidad</label>
+            <select id="estPrivacy">
+              <option value="public">public</option>
+              <option value="private">private</option>
+              <option value="restricted">restricted</option>
+            </select>
+          </div>
+        </div>
+        <label class="kpi-label">Prompt de prueba</label>
+        <textarea id="estPrompt" placeholder="Escribe un prompt para ver qué modelo recomendaría Smart Router LLM y su coste/latencia estimados..."></textarea>
+        <div style="margin-top: 10px;">
+          <button id="runEstimateBtn" class="primary">Estimar sin ejecutar</button>
+        </div>
+        <div id="estResultBox" class="hidden" style="margin-top: 14px;">
+          <p id="estSummary" style="font-weight: 600;"></p>
+          <pre id="estJson"></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-keys" class="hidden">
+      <div class="card">
+        <h3>Crear nueva API key para una aplicación o usuario</h3>
+        <div class="row">
+          <input id="newKeyApp" placeholder="Nombre de la app (p. ej. market-advisor)" style="max-width: 280px;" />
+          <select id="newKeyRole" style="max-width: 160px;">
+            <option value="client">client (inferencia)</option>
+            <option value="admin">admin (gestión)</option>
+          </select>
+          <button id="createKeyBtn" class="primary">Generar clave</button>
+        </div>
+        <div id="createdKeyBox" class="token-box hidden"></div>
+      </div>
+      <div class="card">
+        <h3>Claves registradas en SQLite</h3>
+        <p class="kpi-label" style="margin-top:0;">La clave maestra de <code>.env</code> (<code>SMART_ROUTER_API_KEY</code>) siempre sigue activa como administrador.</p>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>App</th><th>Prefijo</th><th>Rol</th><th>Estado</th><th>Último uso</th><th>Acción</th></tr>
+            </thead>
+            <tbody id="keysBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="authModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h2 style="margin-top:0;">Acceso a Smart Router LLM</h2>
+      <p class="kpi-label">Introduce tu <code>SMART_ROUTER_API_KEY</code> para consultar métricas, decisiones y gestionar claves.</p>
+      <input id="apiKeyInput" type="password" placeholder="sr_..." autocomplete="off" />
+      <label class="row" style="margin: 10px 0; font-size: 0.84rem; color: var(--muted);">
+        <input id="rememberKey" type="checkbox" style="width:auto;" /> Recordar en este navegador
+      </label>
+      <div id="authErr" style="color: var(--err); font-size: 0.84rem; margin-bottom: 8px;"></div>
+      <button id="saveKeyBtn" class="primary" style="width:100%;">Conectar</button>
+    </div>
+  </div>
+
+  <script>
+    const KEY_STORAGE = 'sr_api_key';
+    let apiKey = sessionStorage.getItem(KEY_STORAGE) || localStorage.getItem(KEY_STORAGE) || '';
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function fmtEur(v) { return Number(v || 0).toFixed(4) + ' €'; }
+
+    function showAuth(msg = '') {
+      document.getElementById('authErr').textContent = msg;
+      document.getElementById('authModal').classList.remove('hidden');
+      document.getElementById('apiKeyInput').focus();
+    }
+
+    async function apiFetch(path, opts = {}) {
+      const headers = { ...(opts.headers || {}) };
+      if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+      if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+      const resp = await fetch(path, { ...opts, headers });
+      if (resp.status === 401) {
+        showAuth('Clave inválida o sesión expirada.');
+        throw new Error('Unauthorized');
+      }
+      return resp;
+    }
+
+    async function loadAll() {
+      if (!apiKey) { showAuth(); return; }
+      try {
+        const h = await fetch('/healthz').then(r => r.json());
+        const hb = document.getElementById('healthBadge');
+        hb.textContent = h.status === 'ok' ? `OK · ${h.enabled_models_count} modelos · cola ${h.queue.active}/${h.queue.queued}` : 'Degradado';
+        hb.className = 'badge ' + (h.status === 'ok' ? 'ok' : 'err');
+
+        await Promise.all([loadAlerts(), loadOverview(), loadDecisions(), loadModelsAndLearning(), loadKeys()]);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    async function loadAlerts() {
+      const data = await apiFetch('/v1/router/alerts').then(r => r.json());
+      const box = document.getElementById('alertsBox');
+      box.innerHTML = (data.alerts || []).map(a =>
+        `<div class="alert ${esc(a.severity)}"><strong>${esc(a.code)}:</strong> ${esc(a.message)}</div>`
+      ).join('');
+    }
+
+    async function loadOverview() {
+      const period = document.getElementById('periodSelect').value;
+      const u = await apiFetch('/v1/router/usage?period=' + encodeURIComponent(period)).then(r => r.json());
+      const t = u.totals;
+      const g = u.budgets.global;
+      const pctMonth = g.monthly_limit_eur ? Math.min(100, (g.monthly_spent_eur / g.monthly_limit_eur) * 100) : 0;
+
+      document.getElementById('kpiGrid').innerHTML = `
+        <div class="card"><div class="kpi-label">Peticiones (${esc(period)})</div><div class="kpi-val">${t.total_requests}</div><div class="kpi-label">${t.succeeded} OK · ${t.failed} error · ${t.total_escalations} escalados</div></div>
+        <div class="card"><div class="kpi-label">Gasto (${esc(period)})</div><div class="kpi-val">${fmtEur(t.total_cost_eur)}</div><div class="kpi-label">Límite mes: ${g.monthly_limit_eur ?? '∞'} €</div><div class="bar"><div style="width:${pctMonth.toFixed(1)}%"></div></div></div>
+        <div class="card"><div class="kpi-label">Tokens acumulados</div><div class="kpi-val">${(t.input_tokens + t.output_tokens).toLocaleString()}</div><div class="kpi-label">${t.input_tokens.toLocaleString()} in · ${t.output_tokens.toLocaleString()} out</div></div>
+        <div class="card"><div class="kpi-label">Latencia media</div><div class="kpi-val">${(t.avg_latency_ms / 1000).toFixed(2)} s</div><div class="kpi-label">Restante hoy: ${g.daily_remaining_eur !== null ? fmtEur(g.daily_remaining_eur) : '∞'}</div></div>
+      `;
+
+      document.getElementById('byModelBody').innerHTML = (u.by_model || []).map(m =>
+        `<tr><td><strong>${esc(m.model_id)}</strong></td><td>${m.requests}</td><td>${m.input_tokens.toLocaleString()}</td><td>${m.output_tokens.toLocaleString()}</td><td>${fmtEur(m.cost_eur)}</td><td>${(m.avg_latency_ms/1000).toFixed(2)} s</td></tr>`
+      ).join('') || '<tr><td colspan="6" class="kpi-label">Sin datos en este periodo.</td></tr>';
+
+      document.getElementById('byAppBody').innerHTML = (u.by_app || []).map(a =>
+        `<tr><td><strong>${esc(a.app)}</strong></td><td>${a.requests}</td><td>${a.input_tokens.toLocaleString()}</td><td>${a.output_tokens.toLocaleString()}</td><td>${fmtEur(a.cost_eur)}</td></tr>`
+      ).join('') || '<tr><td colspan="5" class="kpi-label">Sin datos en este periodo.</td></tr>';
+    }
+
+    async function loadDecisions() {
+      const data = await apiFetch('/v1/router/decisions?limit=30').then(r => r.json());
+      document.getElementById('decisionsBody').innerHTML = (data.items || []).map(d => {
+        const cls = d.status === 'succeeded' ? 'ok' : (d.status === 'failed' || d.status === 'rejected_policy' ? 'err' : 'warn');
+        return `<tr>
+          <td><a href="#" style="color:var(--accent);" onclick="inspectDecision('${esc(d.decision_id)}');return false;">${esc((d.created_at || '').slice(0, 19).replace('T', ' '))}</a></td>
+          <td>${esc(d.app)}</td>
+          <td><code>${esc(d.requested_model)}</code> → <strong>${esc(d.selected_model || '-')}</strong></td>
+          <td><span class="badge ${d.privacy_level === 'public' ? 'muted' : 'ok'}">${esc(d.privacy_level)}</span></td>
+          <td><span class="badge ${cls}">${esc(d.status)}</span></td>
+          <td>${d.escalation_count}</td>
+          <td>${d.total_latency_ms ? (d.total_latency_ms/1000).toFixed(2) + ' s' : '-'}</td>
+          <td>${fmtEur(d.total_cost_eur)}</td>
+          <td class="row">
+            <button class="small" onclick="sendFeedback('${esc(d.decision_id)}','good')">👍</button>
+            <button class="small" onclick="sendFeedback('${esc(d.decision_id)}','acceptable')">👌</button>
+            <button class="small" onclick="sendFeedback('${esc(d.decision_id)}','bad')">👎</button>
+          </td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="9" class="kpi-label">Aún no hay decisiones registradas.</td></tr>';
+    }
+
+    window.inspectDecision = async function(id) {
+      const data = await apiFetch('/v1/router/decisions/' + encodeURIComponent(id)).then(r => r.json());
+      document.getElementById('decisionDetailPre').textContent = JSON.stringify(data, null, 2);
+      document.getElementById('decisionDetailCard').classList.remove('hidden');
+    };
+
+    window.sendFeedback = async function(id, verdict) {
+      await apiFetch(`/v1/router/decisions/${encodeURIComponent(id)}/feedback`, {
+        method: 'POST',
+        body: JSON.stringify({ verdict, source: 'human' })
+      });
+      alert(`Etiqueta '${verdict}' guardada para ${id.slice(0, 8)}...`);
+    };
+
+    async function loadModelsAndLearning() {
+      const [mData, sData, qData] = await Promise.all([
+        apiFetch('/v1/router/models/detail').then(r => r.json()),
+        apiFetch('/v1/router/shadow/summary').then(r => r.json()),
+        apiFetch('/v1/router/queue').then(r => r.json()),
+      ]);
+      document.getElementById('modelsBody').innerHTML = (mData.models || []).map(m => `
+        <tr>
+          <td><strong>${esc(m.id)}</strong> ${m.enabled ? '<span class="badge ok">ON</span>' : '<span class="badge muted">OFF</span>'}</td>
+          <td>${esc(m.provider)} / <code>${esc(m.provider_model)}</code></td>
+          <td>${esc(m.cost_type)}</td>
+          <td>${esc(m.allowed_privacy_levels.join(', '))}</td>
+          <td>${m.prefill_expected_tps} / ${m.decode_expected_tps} tok/s <span class="badge ${m.perf_status === 'measured' ? 'ok' : 'warn'}">${esc(m.perf_status)}</span></td>
+          <td>${m.quality_default} <span class="badge ${m.quality_status === 'calibrated' ? 'ok' : 'muted'}">${esc(m.quality_status)}</span></td>
+          <td>${m.has_unverified_data ? '<span class="badge warn">unverified</span>' : '<span class="badge ok">verified</span>'}</td>
+        </tr>
+      `).join('');
+      document.getElementById('shadowPre').textContent = JSON.stringify(sData, null, 2);
+      document.getElementById('queuePre').textContent = JSON.stringify(qData, null, 2);
+    }
+
+    async function loadKeys() {
+      const resp = await apiFetch('/v1/router/keys');
+      if (resp.status === 403) {
+        document.getElementById('keysBody').innerHTML = '<tr><td colspan="6" class="kpi-label">Se requiere clave con rol admin para gestionar API keys.</td></tr>';
+        return;
+      }
+      const data = await resp.json();
+      document.getElementById('keysBody').innerHTML = (data.keys || []).map(k => `
+        <tr>
+          <td><strong>${esc(k.app_name)}</strong></td>
+          <td><code>${esc(k.key_prefix)}</code></td>
+          <td><span class="badge ${k.role === 'admin' ? 'warn' : 'muted'}">${esc(k.role)}</span></td>
+          <td>${k.is_active ? '<span class="badge ok">Activa</span>' : '<span class="badge err">Revocada</span>'}</td>
+          <td>${esc((k.last_used_at || '-').slice(0, 19).replace('T', ' '))}</td>
+          <td>${k.is_active ? `<button class="danger small" onclick="revokeKey('${esc(k.key_id)}')">Revocar</button>` : '-'}</td>
+        </tr>
+      `).join('') || '<tr><td colspan="6" class="kpi-label">No hay claves adicionales en SQLite (solo la clave maestra de .env).</td></tr>';
+    }
+
+    window.revokeKey = async function(id) {
+      if (!confirm('¿Revocar esta clave API inmediatamente?')) return;
+      await apiFetch('/v1/router/keys/' + encodeURIComponent(id), { method: 'DELETE' });
+      await loadKeys();
+    };
+
+    // Event bindings
+    document.querySelectorAll('nav.tabs button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('nav.tabs button').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('main > section').forEach(s => s.classList.add('hidden'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.remove('hidden');
+      });
+    });
+
+    document.getElementById('periodSelect').addEventListener('change', loadOverview);
+    document.getElementById('refreshBtn').addEventListener('click', loadAll);
+    document.getElementById('logoutBtn').addEventListener('click', () => {
+      sessionStorage.removeItem(KEY_STORAGE);
+      localStorage.removeItem(KEY_STORAGE);
+      apiKey = '';
+      showAuth();
+    });
+
+    document.getElementById('saveKeyBtn').addEventListener('click', async () => {
+      const val = document.getElementById('apiKeyInput').value.trim();
+      if (!val) return;
+      apiKey = val;
+      if (document.getElementById('rememberKey').checked) localStorage.setItem(KEY_STORAGE, val);
+      else sessionStorage.setItem(KEY_STORAGE, val);
+      document.getElementById('authModal').classList.add('hidden');
+      await loadAll();
+    });
+
+    document.getElementById('calibrateBtn').addEventListener('click', async () => {
+      const r = await apiFetch('/v1/router/calibrate', { method: 'POST', body: JSON.stringify({ min_samples: 1, apply_live: true, persist: true }) }).then(x => x.json());
+      document.getElementById('learningActionMsg').textContent = `Calibración completada: ${r.models_calibrated} modelo(s) calibrado(s).`;
+      await loadModelsAndLearning();
+    });
+
+    document.getElementById('trainBtn').addEventListener('click', async () => {
+      const r = await apiFetch('/v1/router/train', { method: 'POST', body: JSON.stringify({ min_samples_per_model: 3, save_artifact: true }) }).then(x => x.json());
+      document.getElementById('learningActionMsg').textContent = `Entrenamiento completado: ${r.models_trained} modelo(s) entrenado(s) sobre ${r.total_samples} muestras.`;
+    });
+
+    document.getElementById('exportBtn').addEventListener('click', async () => {
+      const txt = await apiFetch('/v1/router/export?format=jsonl').then(r => r.text());
+      const blob = new Blob([txt], { type: 'application/x-ndjson' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'smart-router-dataset.jsonl';
+      a.click();
+    });
+
+    document.getElementById('runEstimateBtn').addEventListener('click', async () => {
+      const prompt = document.getElementById('estPrompt').value.trim();
+      if (!prompt) return;
+      const r = await apiFetch('/v1/router/estimate', {
+        method: 'POST',
+        body: JSON.stringify({
+          model: document.getElementById('estModel').value,
+          messages: [{ role: 'user', content: prompt }],
+          smart_router: { privacy: document.getElementById('estPrivacy').value, mode: 'estimate' }
+        })
+      }).then(x => x.json());
+      document.getElementById('estSummary').textContent = r.summary_es || '';
+      document.getElementById('estJson').textContent = JSON.stringify(r, null, 2);
+      document.getElementById('estResultBox').classList.remove('hidden');
+    });
+
+    document.getElementById('createKeyBtn').addEventListener('click', async () => {
+      const appName = document.getElementById('newKeyApp').value.trim();
+      if (!appName) return;
+      const resp = await apiFetch('/v1/router/keys', {
+        method: 'POST',
+        body: JSON.stringify({ app_name: appName, role: document.getElementById('newKeyRole').value })
+      });
+      const data = await resp.json();
+      const box = document.getElementById('createdKeyBox');
+      box.innerHTML = `<div><strong>Clave creada para ${esc(data.app_name)} (copia ahora, no volverá a mostrarse):</strong></div><div style="margin-top:6px;">${esc(data.api_key)}</div>`;
+      box.classList.remove('hidden');
+      document.getElementById('newKeyApp').value = '';
+      await loadKeys();
+    });
+
+    loadAll();
+  </script>
+</body>
+</html>

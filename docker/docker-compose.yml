@@ -87,5 +87,5 @@ x-casaos:
   title:
     en_us: Smart Router LLM
     es_es: Smart Router LLM
-  index: /healthz
+  index: /ui
   port_map: "8088"

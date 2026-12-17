@@ -7,12 +7,12 @@ Router y gateway ligero de modelos de IA compatible con la API de OpenAI: un ún
 - **Fase 0 — Investigación y decisiones:** completada ([ADRs](docs/decisions/README.md), prototipos YAML y JSON Schema).
 - **Fase 1 — MVP determinista:** completada y verificada en producción en DACNAS (`~42 MiB` RAM).
 - **Fase 2 — Estimación, costes y cola:** completada (`ModelAwareScheduler`, `estimate/batch`, `mode: confirm`, cuotas y `/v1/router/usage`).
-- **Fase 3 — Aprendizaje:** completada:
-  - **Etiquetado y exportación:** `POST /v1/router/decisions/{id}/feedback`, `GET /v1/router/decisions` y `GET /v1/router/export` (`JSONL`/`JSON`, preservando retención `hash_only`/`metadata_only`).
-  - **Calibración empírica (`POST /v1/router/calibrate`):** calcula velocidades reales `[p10, p50, p90]` de prefill, decode y cold-load en el Intel N150 + suavizado bayesiano de calidad por tarea, y las persiste en SQLite (`model_calibrations`) con recarga automática al arrancar.
-  - **Clasificador ligero entrenable (`POST /v1/router/train` + `LearnedScorer`):** regresión logística L2 en Python puro (0 dependencias ML pesadas, artefacto JSON auditable y degradación elegante a heurísticas).
-  - ***Shadow mode* (`GET /v1/router/shadow/summary`):** ejecuta una política candidata en paralelo sin afectar producción y mide tasa de acuerdo, delta de coste y delta de latencia.
-  - **Evaluación de *golden sets* (`smart-router-eval`):** estima y solicita confirmación explícita del presupuesto antes de ejecutar lotes (`estimate`, `run`, `calibrate`, `train`, `export`). Ver plantilla en [golden_set.example.jsonl](config/golden_set.example.jsonl).
+- **Fase 3 — Aprendizaje:** completada (feedback, exportación JSONL, calibración empírica, `LearnedScorer`, *shadow mode* y CLI `smart-router-eval`).
+- **Fase 4 — Producto:** completada:
+  - **Panel web mínimo integrado (`/ui`):** resumen de gasto y presupuesto, alertas activas, tabla de decisiones con etiquetado en 1 clic, catálogo/calibración de modelos, probador `estimate` sin coste y gestión de claves API (HTML/CSS/JS puro, 0 dependencias externas).
+  - **Claves API multiusuario en SQLite (`/v1/router/keys`):** alta con hash SHA-256, roles `admin`/`client` y revocación inmediata manteniendo la clave maestra de `.env`.
+  - **Observabilidad:** alertas (`GET /v1/router/alerts`), detalle de modelos (`GET /v1/router/models/detail`) y métricas Prometheus (`GET /metrics`).
+  - **Documentación de integración:** [docs/integration-guide.md](docs/integration-guide.md).
 
 ## Inicio rápido
 
