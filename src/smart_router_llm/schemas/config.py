@@ -418,6 +418,30 @@ class QueueConfig(BaseModel):
     max_queue_size: int = Field(default=200, ge=1)
 
 
+class LearningConfig(BaseModel):
+    """Configuration for active scorer type and offline calibration/training artifacts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scorer_type: Literal["heuristic", "learned"] = "heuristic"
+    artifact_path: str = "data/learned_scorer.json"
+    blend_alpha: float = Field(default=0.65, ge=0.0, le=1.0)
+    auto_load_calibrations: bool = True
+
+
+class ShadowModeConfig(BaseModel):
+    """Shadow mode configuration to evaluate a candidate policy without applying it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    candidate_policy_name: str = "shadow-candidate"
+    scorer_type: Literal["heuristic", "learned"] = "learned"
+    artifact_path: str = "data/learned_scorer.json"
+    blend_alpha: float = Field(default=0.65, ge=0.0, le=1.0)
+    scoring_weights_override: dict[Priority, ScoringWeights] | None = None
+
+
 class PoliciesConfig(BaseModel):
     """Root schema for policies.yaml."""
 
@@ -447,6 +471,8 @@ class PoliciesConfig(BaseModel):
     budgets: BudgetsConfig = Field(default_factory=BudgetsConfig)
     confirmation: ConfirmationConfig = Field(default_factory=ConfirmationConfig)
     queue: QueueConfig = Field(default_factory=QueueConfig)
+    learning: LearningConfig = Field(default_factory=LearningConfig)
+    shadow_mode: ShadowModeConfig = Field(default_factory=ShadowModeConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     apps: list[AppClientConfig] = Field(default_factory=list)
 

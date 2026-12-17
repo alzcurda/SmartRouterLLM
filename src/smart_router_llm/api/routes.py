@@ -7,15 +7,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from smart_router_llm.api.auth import AuthenticatedApp, require_authenticated_app
 from smart_router_llm.dispatcher.executor import RequestDispatcher, RoutingExecutionError
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
+from smart_router_llm.learning.calibrator import EmpiricalCalibrator
+from smart_router_llm.learning.classifier import train_routing_artifact
 from smart_router_llm.ledger.budget import BudgetLedger
 from smart_router_llm.ledger.quota import QuotaTracker
 from smart_router_llm.policy.engine import PolicyEngine
+from smart_router_llm.policy.shadow import ShadowEvaluator
 from smart_router_llm.schemas.config import ModelRegistryConfig, PoliciesConfig
 from smart_router_llm.schemas.openai import (
     ChatCompletionRequest,
@@ -53,6 +56,37 @@ class BatchEstimateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     requests: list[ChatCompletionRequest] = Field(min_length=1, max_length=5000)
+
+
+class FeedbackRequest(BaseModel):
+    """Payload for POST /v1/router/decisions/{decision_id}/feedback."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: Literal["good", "acceptable", "bad"]
+    source: Literal["human", "validator", "golden_eval"] = "human"
+    score: float | None = Field(default=None, ge=0.0, le=1.0)
+    attempt_id: str | None = None
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class CalibrateRequest(BaseModel):
+    """Payload for POST /v1/router/calibrate."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_samples: int = Field(default=1, ge=1)
+    apply_live: bool = True
+    persist: bool = True
+
+
+class TrainScorerRequest(BaseModel):
+    """Payload for POST /v1/router/train."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_samples_per_model: int = Field(default=3, ge=1)
+    save_artifact: bool = True
 
 
 def _ascii_safe_header(value: str, max_len: int = 240) -> str:
@@ -374,6 +408,14 @@ async def chat_completions(
         ) from exc
 
     _attach_router_headers(response, result.metadata)
+    shadow_evaluator: ShadowEvaluator = http_request.app.state.shadow_evaluator
+    await shadow_evaluator.evaluate(
+        decision_id=result.metadata.decision_id,
+        prod_plan=plan,
+        request=payload,
+        metadata=metadata,
+        authenticated_app=auth_app.name,
+    )
     return result.response
 
 
@@ -511,8 +553,7 @@ async def confirm_decision(
         raise HTTPException(
             status_code=409,
             detail=(
-                f"La confirmación '{decision_id}' ya fue procesada "
-                f"(estado='{pending['status']}')."
+                f"La confirmación '{decision_id}' ya fue procesada (estado='{pending['status']}')."
             ),
         )
 
@@ -575,6 +616,14 @@ async def confirm_decision(
         ) from exc
 
     _attach_router_headers(response, result.metadata)
+    shadow_evaluator: ShadowEvaluator = http_request.app.state.shadow_evaluator
+    await shadow_evaluator.evaluate(
+        decision_id=result.metadata.decision_id,
+        prod_plan=plan,
+        request=req_obj,
+        metadata=meta_obj,
+        authenticated_app=str(pending["app"]),
+    )
     return result.response
 
 
@@ -658,13 +707,31 @@ async def router_queue(
     return scheduler.stats()
 
 
+@router.get("/v1/router/decisions")
+async def list_decisions(
+    http_request: Request,
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    status: str | None = Query(default=None),
+    app: str | None = Query(default=None),
+    model_id: str | None = Query(default=None),
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """List recent routing decisions with optional filters."""
+    store: TelemetryStore = http_request.app.state.store
+    items = await store.list_decisions(
+        limit=limit, offset=offset, status=status, app=app, model_id=model_id
+    )
+    return {"count": len(items), "offset": offset, "items": items}
+
+
 @router.get("/v1/router/decisions/{decision_id}")
 async def get_decision_detail(
     decision_id: str,
     http_request: Request,
     _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
 ) -> dict[str, Any]:
-    """Inspect a stored routing decision and its execution attempts."""
+    """Inspect a stored routing decision, its attempts, and its feedback labels."""
     store: TelemetryStore = http_request.app.state.store
     decision = await store.get_decision(decision_id)
     if decision is None:
@@ -673,6 +740,7 @@ async def get_decision_detail(
             detail=f"Decisión '{decision_id}' no encontrada.",
         )
     attempts = await store.get_attempts(decision_id)
+    feedback = await store.get_feedback(decision_id)
     return {
         "decision_id": decision["decision_id"],
         "created_at": decision["created_at"],
@@ -696,4 +764,122 @@ async def get_decision_detail(
         "candidates": json.loads(decision["candidates_json"]),
         "rejected": json.loads(decision["rejected_json"]),
         "attempts": attempts,
+        "feedback": feedback,
     }
+
+
+@router.post("/v1/router/decisions/{decision_id}/feedback", status_code=201)
+async def add_decision_feedback(
+    decision_id: str,
+    body: FeedbackRequest,
+    http_request: Request,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Attach a good/acceptable/bad label to a recorded routing decision."""
+    store: TelemetryStore = http_request.app.state.store
+    existing = await store.get_decision(decision_id)
+    if existing is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Decisión '{decision_id}' no encontrada.",
+        )
+    label_id = await store.save_feedback(
+        decision_id=decision_id,
+        source=body.source,
+        verdict=body.verdict,
+        score=body.score,
+        attempt_id=body.attempt_id,
+        notes=body.notes,
+    )
+    return {
+        "label_id": label_id,
+        "decision_id": decision_id,
+        "verdict": body.verdict,
+        "source": body.source,
+    }
+
+
+@router.get("/v1/router/export", response_model=None)
+async def export_training_dataset(
+    http_request: Request,
+    format: Literal["jsonl", "json"] = Query(default="jsonl"),
+    since: str | None = Query(default=None),
+    limit: int = Query(default=5000, ge=1, le=50000),
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> PlainTextResponse | JSONResponse:
+    """Export structured decisions, attempts, and feedback for offline training."""
+    store: TelemetryStore = http_request.app.state.store
+    rows = await store.export_training_rows(since_iso=since, limit=limit)
+    if format == "json":
+        return JSONResponse(status_code=200, content={"count": len(rows), "rows": rows})
+    body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
+    if body:
+        body += "\n"
+    return PlainTextResponse(content=body, media_type="application/x-ndjson")
+
+
+@router.post("/v1/router/calibrate")
+async def calibrate_models(
+    body: CalibrateRequest,
+    http_request: Request,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Calibrate prefill/decode/cold-load speeds and quality profiles from real SQLite data."""
+    store: TelemetryStore = http_request.app.state.store
+    registry: ModelRegistryConfig = http_request.app.state.registry
+    calibrator = EmpiricalCalibrator(store)
+    report = await calibrator.calibrate(
+        registry=registry,
+        min_samples=body.min_samples,
+        apply_live=body.apply_live,
+        persist=body.persist,
+    )
+    return {
+        "models_calibrated": report.models_calibrated,
+        "applied_live": body.apply_live,
+        "persisted": body.persist,
+        "calibrations": report.calibrations,
+    }
+
+
+@router.post("/v1/router/train")
+async def train_learned_scorer(
+    body: TrainScorerRequest,
+    http_request: Request,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Train the lightweight logistic LearnedScorer from recorded telemetry and feedback."""
+    store: TelemetryStore = http_request.app.state.store
+    policies: PoliciesConfig = http_request.app.state.policies
+    rows = await store.export_training_rows(limit=20000)
+    artifact = train_routing_artifact(rows, min_samples_per_model=body.min_samples_per_model)
+    saved_to: str | None = None
+    if body.save_artifact and artifact.models:
+        artifact.save(policies.learning.artifact_path)
+        saved_to = policies.learning.artifact_path
+    return {
+        "total_samples": artifact.total_samples,
+        "models_trained": len(artifact.models),
+        "saved_to": saved_to,
+        "metrics": {
+            mid: {
+                "sample_count": entry.sample_count,
+                "train_accuracy": entry.train_accuracy,
+                "train_log_loss": entry.train_log_loss,
+            }
+            for mid, entry in artifact.models.items()
+        },
+    }
+
+
+@router.get("/v1/router/shadow/summary")
+async def shadow_summary(
+    http_request: Request,
+    candidate_policy: str | None = Query(default=None),
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Compare shadow-mode candidate policy decisions against production."""
+    store: TelemetryStore = http_request.app.state.store
+    shadow_evaluator: ShadowEvaluator = http_request.app.state.shadow_evaluator
+    summary = await store.get_shadow_summary(candidate_policy=candidate_policy)
+    return {"shadow_enabled": shadow_evaluator.enabled, **summary}

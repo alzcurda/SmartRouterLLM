@@ -90,12 +90,38 @@ CREATE TABLE IF NOT EXISTS pending_confirmations (
     FOREIGN KEY (decision_id) REFERENCES routing_decisions(decision_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS shadow_evaluations (
+    shadow_id TEXT PRIMARY KEY,
+    decision_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    candidate_policy TEXT NOT NULL,
+    prod_model TEXT,
+    shadow_model TEXT,
+    agreed INTEGER NOT NULL,
+    prod_est_cost_eur REAL NOT NULL DEFAULT 0.0,
+    shadow_est_cost_eur REAL NOT NULL DEFAULT 0.0,
+    prod_est_latency_s REAL NOT NULL DEFAULT 0.0,
+    shadow_est_latency_s REAL NOT NULL DEFAULT 0.0,
+    shadow_reason TEXT NOT NULL,
+    FOREIGN KEY (decision_id) REFERENCES routing_decisions(decision_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS model_calibrations (
+    model_id TEXT PRIMARY KEY,
+    updated_at TEXT NOT NULL,
+    sample_count INTEGER NOT NULL,
+    calibration_json TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_decisions_created_at ON routing_decisions(created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_app_created ON routing_decisions(app, created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_model_created
     ON routing_decisions(selected_model, created_at);
 CREATE INDEX IF NOT EXISTS idx_attempts_decision_id ON execution_attempts(decision_id);
 CREATE INDEX IF NOT EXISTS idx_attempts_model_started ON execution_attempts(model_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_feedback_decision_id ON feedback_labels(decision_id);
+CREATE INDEX IF NOT EXISTS idx_shadow_policy_created
+    ON shadow_evaluations(candidate_policy, created_at);
 """
 
 
@@ -564,3 +590,289 @@ class TelemetryStore:
         ]
 
         return {"totals": totals, "by_app": by_app, "by_model": by_model}
+
+    async def save_feedback(
+        self,
+        *,
+        decision_id: str,
+        source: str,
+        verdict: str,
+        score: float | None = None,
+        attempt_id: str | None = None,
+        notes: str | None = None,
+    ) -> str:
+        """Store a manual, validator, or golden_eval feedback label."""
+        conn = self._require_conn()
+        label_id = new_id()
+        await conn.execute(
+            """
+            INSERT INTO feedback_labels (
+                label_id, decision_id, attempt_id, source, verdict, score, notes, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                label_id,
+                decision_id,
+                attempt_id,
+                source,
+                verdict,
+                score,
+                notes,
+                utc_now_iso(),
+            ),
+        )
+        await conn.commit()
+        return label_id
+
+    async def get_feedback(self, decision_id: str) -> list[dict[str, Any]]:
+        """Return all feedback labels for a decision."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "SELECT * FROM feedback_labels WHERE decision_id = ? ORDER BY created_at ASC",
+            (decision_id,),
+        )
+        return [dict(r) for r in await cursor.fetchall()]
+
+    async def list_decisions(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status: str | None = None,
+        app: str | None = None,
+        model_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List recent routing decisions with optional filters."""
+        conn = self._require_conn()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if app is not None:
+            clauses.append("app = ?")
+            params.append(app)
+        if model_id is not None:
+            clauses.append("selected_model = ?")
+            params.append(model_id)
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.extend([limit, offset])
+        cursor = await conn.execute(
+            f"""
+            SELECT
+                decision_id, created_at, app, tag, requested_model, mode,
+                privacy_level, priority, task_type, selected_model, status,
+                escalation_count, total_input_tokens, total_output_tokens,
+                total_cost_eur, total_latency_ms
+            FROM routing_decisions
+            {where_sql}
+            ORDER BY created_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            params,
+        )
+        return [dict(r) for r in await cursor.fetchall()]
+
+    async def export_training_rows(
+        self,
+        *,
+        since_iso: str | None = None,
+        limit: int = 10000,
+    ) -> list[dict[str, Any]]:
+        """Export joined decision, attempts, and feedback records for offline analysis/training."""
+        conn = self._require_conn()
+        params: list[Any] = []
+        where_sql = " WHERE d.status IN ('succeeded', 'failed')"
+        if since_iso is not None:
+            where_sql += " AND d.created_at >= ?"
+            params.append(since_iso)
+        params.append(limit)
+        cursor = await conn.execute(
+            f"""
+            SELECT
+                d.decision_id, d.created_at, d.app, d.tag, d.requested_model,
+                d.privacy_level, d.priority, d.task_type, d.policy_version,
+                d.signals_json, d.selected_model, d.status, d.escalation_count,
+                d.total_input_tokens, d.total_output_tokens, d.total_cost_eur,
+                d.total_latency_ms, d.content_retention, d.prompt_sha256
+            FROM routing_decisions d
+            {where_sql}
+            ORDER BY d.created_at ASC
+            LIMIT ?
+            """,
+            params,
+        )
+        decisions = [dict(r) for r in await cursor.fetchall()]
+        rows: list[dict[str, Any]] = []
+        for dec in decisions:
+            did = str(dec["decision_id"])
+            attempts = await self.get_attempts(did)
+            feedback = await self.get_feedback(did)
+            rows.append(
+                {
+                    "decision_id": did,
+                    "created_at": dec["created_at"],
+                    "app": dec["app"],
+                    "tag": dec["tag"],
+                    "requested_model": dec["requested_model"],
+                    "privacy_level": dec["privacy_level"],
+                    "priority": dec["priority"],
+                    "task_type": dec["task_type"],
+                    "policy_version": dec["policy_version"],
+                    "signals": json.loads(dec["signals_json"]),
+                    "selected_model": dec["selected_model"],
+                    "status": dec["status"],
+                    "escalation_count": dec["escalation_count"],
+                    "total_input_tokens": dec["total_input_tokens"],
+                    "total_output_tokens": dec["total_output_tokens"],
+                    "total_cost_eur": dec["total_cost_eur"],
+                    "total_latency_ms": dec["total_latency_ms"],
+                    "content_retention": dec["content_retention"],
+                    "prompt_sha256": dec["prompt_sha256"],
+                    "attempts": attempts,
+                    "feedback": feedback,
+                }
+            )
+        return rows
+
+    async def save_shadow_evaluation(
+        self,
+        *,
+        decision_id: str,
+        candidate_policy: str,
+        prod_model: str | None,
+        shadow_model: str | None,
+        prod_est_cost_eur: float,
+        shadow_est_cost_eur: float,
+        prod_est_latency_s: float,
+        shadow_est_latency_s: float,
+        shadow_reason: str,
+    ) -> str:
+        """Persist a shadow-mode policy comparison without affecting live traffic."""
+        conn = self._require_conn()
+        shadow_id = new_id()
+        agreed = 1 if prod_model == shadow_model else 0
+        await conn.execute(
+            """
+            INSERT INTO shadow_evaluations (
+                shadow_id, decision_id, created_at, candidate_policy,
+                prod_model, shadow_model, agreed,
+                prod_est_cost_eur, shadow_est_cost_eur,
+                prod_est_latency_s, shadow_est_latency_s, shadow_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                shadow_id,
+                decision_id,
+                utc_now_iso(),
+                candidate_policy,
+                prod_model,
+                shadow_model,
+                agreed,
+                prod_est_cost_eur,
+                shadow_est_cost_eur,
+                prod_est_latency_s,
+                shadow_est_latency_s,
+                shadow_reason,
+            ),
+        )
+        await conn.commit()
+        return shadow_id
+
+    async def get_shadow_summary(self, *, candidate_policy: str | None = None) -> dict[str, Any]:
+        """Summarize agreement rate, cost delta, and latency delta for shadow evaluations."""
+        conn = self._require_conn()
+        params: list[Any] = []
+        where_sql = ""
+        if candidate_policy is not None:
+            where_sql = " WHERE candidate_policy = ?"
+            params.append(candidate_policy)
+
+        cur = await conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(agreed), 0) AS agreed_count,
+                COALESCE(SUM(prod_est_cost_eur), 0.0) AS prod_cost,
+                COALESCE(SUM(shadow_est_cost_eur), 0.0) AS shadow_cost,
+                COALESCE(AVG(prod_est_latency_s), 0.0) AS avg_prod_lat,
+                COALESCE(AVG(shadow_est_latency_s), 0.0) AS avg_shadow_lat
+            FROM shadow_evaluations
+            {where_sql}
+            """,
+            params,
+        )
+        row = await cur.fetchone()
+        total = int(row["total"]) if row else 0
+        agreed_count = int(row["agreed_count"]) if row else 0
+        prod_cost = float(row["prod_cost"]) if row else 0.0
+        shadow_cost = float(row["shadow_cost"]) if row else 0.0
+
+        cur_pairs = await conn.execute(
+            f"""
+            SELECT prod_model, shadow_model, COUNT(*) AS cnt
+            FROM shadow_evaluations
+            {where_sql}
+            GROUP BY prod_model, shadow_model
+            ORDER BY cnt DESC
+            LIMIT 20
+            """,
+            params,
+        )
+        transitions = [
+            {
+                "prod_model": r["prod_model"],
+                "shadow_model": r["shadow_model"],
+                "count": int(r["cnt"]),
+            }
+            for r in await cur_pairs.fetchall()
+        ]
+        return {
+            "candidate_policy": candidate_policy or "all",
+            "total_evaluated": total,
+            "agreed": agreed_count,
+            "disagreed": total - agreed_count,
+            "agreement_rate": round(agreed_count / total, 4) if total > 0 else 0.0,
+            "prod_est_cost_eur": round(prod_cost, 6),
+            "shadow_est_cost_eur": round(shadow_cost, 6),
+            "est_cost_delta_eur": round(shadow_cost - prod_cost, 6),
+            "avg_prod_est_latency_s": round(float(row["avg_prod_lat"]) if row else 0.0, 2),
+            "avg_shadow_est_latency_s": round(float(row["avg_shadow_lat"]) if row else 0.0, 2),
+            "transitions": transitions,
+        }
+
+    async def save_calibration(
+        self, model_id: str, sample_count: int, calibration: dict[str, Any]
+    ) -> None:
+        """Persist empirical calibration metrics for a model."""
+        conn = self._require_conn()
+        await conn.execute(
+            """
+            INSERT INTO model_calibrations (model_id, updated_at, sample_count, calibration_json)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(model_id) DO UPDATE SET
+                updated_at = excluded.updated_at,
+                sample_count = excluded.sample_count,
+                calibration_json = excluded.calibration_json
+            """,
+            (
+                model_id,
+                utc_now_iso(),
+                sample_count,
+                json.dumps(calibration, ensure_ascii=False),
+            ),
+        )
+        await conn.commit()
+
+    async def get_calibrations(self) -> dict[str, dict[str, Any]]:
+        """Load all saved model calibrations keyed by model_id."""
+        conn = self._require_conn()
+        cursor = await conn.execute("SELECT * FROM model_calibrations")
+        result: dict[str, dict[str, Any]] = {}
+        for row in await cursor.fetchall():
+            result[str(row["model_id"])] = {
+                "updated_at": row["updated_at"],
+                "sample_count": int(row["sample_count"]),
+                **json.loads(row["calibration_json"]),
+            }
+        return result

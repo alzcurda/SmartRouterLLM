@@ -112,6 +112,21 @@ queue:
   max_same_model_streak: 5
   max_queue_size: 200
 
+# Aprendizaje y calibración (Fase 3)
+learning:
+  scorer_type: heuristic       # heuristic | learned
+  artifact_path: data/learned_scorer.json
+  blend_alpha: 0.65
+  auto_load_calibrations: true
+
+# Shadow mode: evalúa una política candidata sin afectar al tráfico en producción
+shadow_mode:
+  enabled: false
+  candidate_policy_name: learned-shadow-v1
+  scorer_type: learned         # heuristic | learned
+  artifact_path: data/learned_scorer.json
+  blend_alpha: 0.65
+
 # Retención de contenido en telemetría (confirmada: hash_only en public/private, metadata_only en restricted)
 telemetry:
   retention_by_privacy:

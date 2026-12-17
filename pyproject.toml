@@ -33,6 +33,7 @@ dev = [
 
 [project.scripts]
 smart-router-llm = "smart_router_llm.main:run"
+smart-router-eval = "smart_router_llm.learning.golden_eval:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/smart_router_llm"]

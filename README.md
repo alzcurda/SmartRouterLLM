@@ -6,11 +6,13 @@ Router y gateway ligero de modelos de IA compatible con la API de OpenAI: un ún
 
 - **Fase 0 — Investigación y decisiones:** completada ([ADRs](docs/decisions/README.md), prototipos YAML y JSON Schema).
 - **Fase 1 — MVP determinista:** completada y verificada en producción en DACNAS (`~42 MiB` RAM).
-- **Fase 2 — Estimación, costes y cola:** completada:
-  - **Estimación y confirmación:** `POST /v1/router/estimate`, `POST /v1/router/estimate/batch` (presupuesto agregado para lotes de entrenamiento/evaluación), `mode: confirm` (`202 Accepted` con TTL) y `POST /v1/router/confirm/{decision_id}` (`approve`/`cancel` manteniendo reglas duras de privacidad).
-  - **Costes, presupuestos y cuotas:** `GET /v1/router/usage` (resumen por periodo, aplicación, modelo, presupuestos restantes y cuotas de suscripción) y exclusión automática por cuota agotada.
-  - **Cola con prioridades y agrupación por modelo:** `ModelAwareScheduler` (`interactive` > `normal` > `batch`) con afinidad de modelo caliente en Ollama, protección anti-inanición, cancelación limpia y `GET /v1/router/queue`.
-  - **Validación ampliada e inspección:** `max_unknown_ratio` (escalado por exceso de respuestas vacías / `"no consta"`) y `GET /v1/router/decisions/{decision_id}`.
+- **Fase 2 — Estimación, costes y cola:** completada (`ModelAwareScheduler`, `estimate/batch`, `mode: confirm`, cuotas y `/v1/router/usage`).
+- **Fase 3 — Aprendizaje:** completada:
+  - **Etiquetado y exportación:** `POST /v1/router/decisions/{id}/feedback`, `GET /v1/router/decisions` y `GET /v1/router/export` (`JSONL`/`JSON`, preservando retención `hash_only`/`metadata_only`).
+  - **Calibración empírica (`POST /v1/router/calibrate`):** calcula velocidades reales `[p10, p50, p90]` de prefill, decode y cold-load en el Intel N150 + suavizado bayesiano de calidad por tarea, y las persiste en SQLite (`model_calibrations`) con recarga automática al arrancar.
+  - **Clasificador ligero entrenable (`POST /v1/router/train` + `LearnedScorer`):** regresión logística L2 en Python puro (0 dependencias ML pesadas, artefacto JSON auditable y degradación elegante a heurísticas).
+  - ***Shadow mode* (`GET /v1/router/shadow/summary`):** ejecuta una política candidata en paralelo sin afectar producción y mide tasa de acuerdo, delta de coste y delta de latencia.
+  - **Evaluación de *golden sets* (`smart-router-eval`):** estima y solicita confirmación explícita del presupuesto antes de ejecutar lotes (`estimate`, `run`, `calibrate`, `train`, `export`). Ver plantilla en [golden_set.example.jsonl](config/golden_set.example.jsonl).
 
 ## Inicio rápido
 

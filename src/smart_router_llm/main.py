@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 import uvicorn
@@ -19,9 +20,14 @@ from smart_router_llm.config.loader import (
 )
 from smart_router_llm.dispatcher.executor import RequestDispatcher
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
+from smart_router_llm.learning.calibrator import apply_calibrations_to_registry
+from smart_router_llm.learning.classifier import LearnedRoutingArtifact
 from smart_router_llm.ledger.budget import BudgetLedger
 from smart_router_llm.ledger.quota import QuotaTracker
-from smart_router_llm.policy.engine import PolicyEngine
+from smart_router_llm.policy.base import Scorer
+from smart_router_llm.policy.engine import HeuristicScorer, PolicyEngine
+from smart_router_llm.policy.learned_scorer import LearnedScorer
+from smart_router_llm.policy.shadow import ShadowEvaluator
 from smart_router_llm.providers.registry import ProviderRegistry
 from smart_router_llm.schemas.config import (
     ModelRegistryConfig,
@@ -52,9 +58,30 @@ def create_app(
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient()
 
+    loaded_artifact: LearnedRoutingArtifact | None = None
+    if loaded_policies.learning.scorer_type == "learned":
+        art_path = Path(loaded_policies.learning.artifact_path)
+        if art_path.exists():
+            loaded_artifact = LearnedRoutingArtifact.load(art_path)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await store.initialize()
+        if loaded_policies.learning.auto_load_calibrations:
+            saved_cals = await store.get_calibrations()
+            if saved_cals:
+                apply_calibrations_to_registry(loaded_registry, saved_cals)
+
+        active_scorer: Scorer
+        if loaded_policies.learning.scorer_type == "learned":
+            active_scorer = LearnedScorer(
+                loaded_policies,
+                loaded_artifact,
+                blend_alpha=loaded_policies.learning.blend_alpha,
+            )
+        else:
+            active_scorer = HeuristicScorer(loaded_policies)
+
         scheduler = ModelAwareScheduler(loaded_policies.queue)
         budget_ledger = BudgetLedger(store=store, policies=loaded_policies)
         quota_tracker = QuotaTracker(store=store)
@@ -64,6 +91,15 @@ def create_app(
             budget_ledger=budget_ledger,
             quota_tracker=quota_tracker,
             scheduler=scheduler,
+            scorer=active_scorer,
+        )
+        shadow_evaluator = ShadowEvaluator(
+            registry=loaded_registry,
+            policies=loaded_policies,
+            budget_ledger=budget_ledger,
+            quota_tracker=quota_tracker,
+            scheduler=scheduler,
+            store=store,
         )
         providers = ProviderRegistry(client=client)
         dispatcher = RequestDispatcher(
@@ -84,6 +120,7 @@ def create_app(
         app.state.budget_ledger = budget_ledger
         app.state.quota_tracker = quota_tracker
         app.state.policy_engine = policy_engine
+        app.state.shadow_evaluator = shadow_evaluator
         app.state.providers = providers
         app.state.dispatcher = dispatcher
 
