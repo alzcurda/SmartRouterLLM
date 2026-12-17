@@ -30,6 +30,7 @@ class CostLatencyEstimator:
         model: ModelEntry,
         signals: RequestSignals,
         assume_warm: bool = False,
+        queue_wait_s: EstimateRange | None = None,
     ) -> ModelEstimate:
         """Compute cost and latency [min, expected, max] ranges for `model`."""
         in_tok = signals.input_tokens_estimate
@@ -66,14 +67,20 @@ class CostLatencyEstimator:
             )
 
         base_range = perf.base_latency_s
-        total_min = base_range.min + cold_range.min + prefill_range.min + decode_range.min
+        wait_range = queue_wait_s or EstimateRange(min=0.0, expected=0.0, max=0.0)
+        total_min = (
+            base_range.min + cold_range.min + prefill_range.min + decode_range.min + wait_range.min
+        )
         total_exp = (
             base_range.expected
             + cold_range.expected
             + prefill_range.expected
             + decode_range.expected
+            + wait_range.expected
         )
-        total_max = base_range.max + cold_range.max + prefill_range.max + decode_range.max
+        total_max = (
+            base_range.max + cold_range.max + prefill_range.max + decode_range.max + wait_range.max
+        )
         total_latency = EstimateRange(
             min=round(total_min, 3),
             expected=round(max(total_min, total_exp), 3),
@@ -99,6 +106,7 @@ class CostLatencyEstimator:
                 prefill=prefill_range,
                 decode=decode_range,
                 base=base_range,
+                queue_wait=wait_range,
             ),
             contains_unverified_assumptions=model.has_unverified_data,
         )

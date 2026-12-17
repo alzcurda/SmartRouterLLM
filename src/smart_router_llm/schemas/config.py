@@ -408,6 +408,16 @@ class AppClientConfig(BaseModel):
     include_response_metadata: bool = True
 
 
+class QueueConfig(BaseModel):
+    """Priority queue and local model grouping configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    max_same_model_streak: int = Field(default=5, ge=1)
+    max_queue_size: int = Field(default=200, ge=1)
+
+
 class PoliciesConfig(BaseModel):
     """Root schema for policies.yaml."""
 
@@ -436,6 +446,7 @@ class PoliciesConfig(BaseModel):
     escalation: EscalationConfig = Field(default_factory=EscalationConfig)
     budgets: BudgetsConfig = Field(default_factory=BudgetsConfig)
     confirmation: ConfirmationConfig = Field(default_factory=ConfirmationConfig)
+    queue: QueueConfig = Field(default_factory=QueueConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     apps: list[AppClientConfig] = Field(default_factory=list)
 

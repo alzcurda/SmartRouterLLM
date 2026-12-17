@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.estimator.cost_latency import CostLatencyEstimator
 from smart_router_llm.ledger.budget import BudgetLedger, BudgetSnapshot
+from smart_router_llm.ledger.quota import QuotaStatus
 from smart_router_llm.policy.base import EligibleCandidate
 from smart_router_llm.schemas.config import ModelEntry
 from smart_router_llm.schemas.routing import (
@@ -22,9 +24,11 @@ class HardRulesFilter:
         self,
         estimator: CostLatencyEstimator,
         budget_ledger: BudgetLedger,
+        scheduler: ModelAwareScheduler | None = None,
     ) -> None:
         self._estimator = estimator
         self._budget_ledger = budget_ledger
+        self._scheduler = scheduler
 
     def filter(
         self,
@@ -35,10 +39,12 @@ class HardRulesFilter:
         resolved_privacy: PrivacyLevel,
         resolved_task: TaskType,
         budget_snapshot: BudgetSnapshot,
+        quota_snapshot: dict[str, QuotaStatus] | None = None,
     ) -> tuple[list[EligibleCandidate], list[RejectedCandidate]]:
         """Partition models into eligible candidates and rejected models with explicit reasons."""
         eligible: list[EligibleCandidate] = []
         rejected: list[RejectedCandidate] = []
+        quotas = quota_snapshot or {}
 
         for model in models:
             rejection = self._check_model(
@@ -49,6 +55,7 @@ class HardRulesFilter:
                 resolved_privacy=resolved_privacy,
                 resolved_task=resolved_task,
                 budget_snapshot=budget_snapshot,
+                quota_status=quotas.get(model.id),
             )
             if isinstance(rejection, RejectedCandidate):
                 rejected.append(rejection)
@@ -66,6 +73,7 @@ class HardRulesFilter:
         resolved_privacy: PrivacyLevel,
         resolved_task: TaskType,
         budget_snapshot: BudgetSnapshot,
+        quota_status: QuotaStatus | None = None,
     ) -> EligibleCandidate | RejectedCandidate:
         if not model.enabled:
             return RejectedCandidate(
@@ -132,7 +140,26 @@ class HardRulesFilter:
                 ),
             )
 
-        estimate = self._estimator.estimate(model, signals)
+        # 3b. Subscription quota
+        if quota_status is not None and quota_status.exhausted:
+            return RejectedCandidate(
+                model_id=model.id,
+                rule="quota",
+                reason=(
+                    f"Cuota de suscripción agotada ({quota_status.used}/{quota_status.limit} "
+                    f"{quota_status.unit} en ventana '{quota_status.reset_window}')."
+                ),
+            )
+
+        assume_warm = self._scheduler.is_model_warm(model) if self._scheduler else False
+        queue_wait = (
+            self._scheduler.estimate_wait_s(model, metadata.traffic_class)
+            if self._scheduler
+            else None
+        )
+        estimate = self._estimator.estimate(
+            model, signals, assume_warm=assume_warm, queue_wait_s=queue_wait
+        )
 
         # 4. Global & app budgets
         budget_check = self._budget_ledger.check_candidate(

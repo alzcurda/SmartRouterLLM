@@ -7,6 +7,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
+from smart_router_llm.dispatcher.queue import ModelAwareScheduler, QueueFullError
 from smart_router_llm.ledger.budget import calculate_cost_eur
 from smart_router_llm.providers.base import ProviderError, ProviderResult
 from smart_router_llm.providers.registry import ProviderRegistry
@@ -86,6 +87,7 @@ class RequestDispatcher:
         providers: ProviderRegistry,
         store: TelemetryStore,
         policy_version: str,
+        scheduler: ModelAwareScheduler | None = None,
         validator: ResponseValidator | None = None,
     ) -> None:
         self._registry = registry
@@ -93,6 +95,7 @@ class RequestDispatcher:
         self._providers = providers
         self._store = store
         self._policy_version = policy_version
+        self._scheduler = scheduler or ModelAwareScheduler(policies.queue)
         self._validator = validator or ResponseValidator()
 
     async def dispatch(
@@ -101,9 +104,10 @@ class RequestDispatcher:
         request: ChatCompletionRequest,
         metadata: RoutingMetadata,
         include_response_metadata: bool = True,
+        decision_id: str | None = None,
     ) -> DispatchResult:
         """Execute a non-streaming routing plan with validation and escalation."""
-        decision_id = new_id()
+        decision_id = decision_id or new_id()
         retention = self._policies.telemetry.retention_for(plan.resolved_privacy)
         prompt_messages = [m.model_dump(exclude_none=True) for m in request.messages]
 
@@ -212,7 +216,34 @@ class RequestDispatcher:
             attempt_t0 = time.perf_counter()
 
             try:
-                result = await self._invoke_model(model, request)
+                async with self._scheduler.acquire(
+                    model,
+                    traffic_class=metadata.traffic_class,
+                    estimated_duration_s=cand.estimated_latency_s.expected,
+                ):
+                    result = await self._invoke_model(model, request)
+            except QueueFullError as exc:
+                attempt_ms = int(round((time.perf_counter() - attempt_t0) * 1000.0))
+                last_error_msg = str(exc)
+                last_http_status = 503
+                await self._store.save_attempt(
+                    AttemptRecord(
+                        attempt_id=attempt_id,
+                        decision_id=decision_id,
+                        attempt_index=idx,
+                        model_id=model.id,
+                        provider=model.provider,
+                        started_at=attempt_started_iso,
+                        finished_at=utc_now_iso(),
+                        status="rate_limited",
+                        http_status=503,
+                        error_detail=last_error_msg[:500],
+                        total_ms=attempt_ms,
+                    )
+                )
+                if "rate_limited" in esc_cfg.retry_on and idx + 1 < len(selected_candidates):
+                    continue
+                break
             except ProviderError as exc:
                 attempt_ms = int(round((time.perf_counter() - attempt_t0) * 1000.0))
                 last_error_msg = str(exc)
@@ -494,9 +525,14 @@ class RequestDispatcher:
             status = "succeeded"
             error_msg: str | None = None
             try:
-                async for chunk in adapter.stream(model, request, completion_id):
-                    yield chunk
-            except ProviderError as exc:
+                async with self._scheduler.acquire(
+                    model,
+                    traffic_class=metadata.traffic_class,
+                    estimated_duration_s=cand.estimated_latency_s.expected,
+                ):
+                    async for chunk in adapter.stream(model, request, completion_id):
+                        yield chunk
+            except (ProviderError, QueueFullError) as exc:
                 status = "failed"
                 error_msg = str(exc)
                 raise

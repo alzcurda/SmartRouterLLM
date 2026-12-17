@@ -69,6 +69,21 @@ def _extract_effective_json_schema(
     return None
 
 
+def _collect_leaf_values(data: Any) -> list[Any]:
+    """Flatten leaf values in a JSON object/array for empty/unknown ratio inspection."""
+    if isinstance(data, dict):
+        leaves: list[Any] = []
+        for value in data.values():
+            leaves.extend(_collect_leaf_values(value))
+        return leaves
+    if isinstance(data, list):
+        leaves = []
+        for item in data:
+            leaves.extend(_collect_leaf_values(item))
+        return leaves
+    return [data]
+
+
 class ResponseValidator:
     """Validates provider responses against OpenAI format constraints and client rules."""
 
@@ -109,6 +124,7 @@ class ResponseValidator:
             )
             or (rules is not None and rules.require_valid_json)
             or (rules is not None and rules.verify_literal_evidence is not None)
+            or (rules is not None and rules.max_unknown_ratio is not None)
         )
 
         if not require_json or has_tools:
@@ -152,6 +168,24 @@ class ResponseValidator:
                         f"Verificación de evidencia literal insuficiente: "
                         f"{matched}/{len(citations)} citas verificadas "
                         f"(ratio {ratio:.2f} < {ev_rule.min_match_ratio:.2f})."
+                    )
+
+        if rules is not None and rules.max_unknown_ratio is not None:
+            leaves = _collect_leaf_values(parsed)
+            if leaves:
+                markers = {_normalize_text(m) for m in rules.unknown_markers}
+                unknown_count = sum(
+                    1
+                    for val in leaves
+                    if val is None or (isinstance(val, str) and _normalize_text(val) in markers)
+                )
+                ratio = unknown_count / len(leaves)
+                if ratio > rules.max_unknown_ratio:
+                    error_codes.append("client_validator_failed")
+                    errors.append(
+                        f"Exceso de campos vacíos o 'no consta': "
+                        f"{unknown_count}/{len(leaves)} "
+                        f"(ratio {ratio:.2f} > {rules.max_unknown_ratio:.2f})."
                     )
 
         return ValidationOutcome(

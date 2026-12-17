@@ -5,8 +5,10 @@ from __future__ import annotations
 import math
 
 from smart_router_llm.analyzer.request_analyzer import RequestAnalyzer
+from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.estimator.cost_latency import CostLatencyEstimator
 from smart_router_llm.ledger.budget import BudgetLedger
+from smart_router_llm.ledger.quota import QuotaTracker
 from smart_router_llm.policy.base import EligibleCandidate, ScoredCandidate, Scorer
 from smart_router_llm.policy.hard_rules import HardRulesFilter
 from smart_router_llm.schemas.config import (
@@ -141,14 +143,17 @@ class PolicyEngine:
         registry: ModelRegistryConfig,
         policies: PoliciesConfig,
         budget_ledger: BudgetLedger,
+        quota_tracker: QuotaTracker | None = None,
+        scheduler: ModelAwareScheduler | None = None,
         scorer: Scorer | None = None,
     ) -> None:
         self._registry = registry
         self._policies = policies
         self._budget_ledger = budget_ledger
+        self._quota_tracker = quota_tracker
         self._analyzer = RequestAnalyzer(policies.heuristics)
         self._estimator = CostLatencyEstimator(policies.currency)
-        self._hard_rules = HardRulesFilter(self._estimator, budget_ledger)
+        self._hard_rules = HardRulesFilter(self._estimator, budget_ledger, scheduler=scheduler)
         self._scorer = scorer or HeuristicScorer(policies)
 
     async def plan(
@@ -202,6 +207,15 @@ class PolicyEngine:
         else:
             target_models = list(self._registry.models)
 
+        projected_tokens = int(
+            signals.input_tokens_estimate.expected + signals.output_tokens_estimate.expected
+        )
+        quota_snapshot = (
+            await self._quota_tracker.snapshot_all(target_models, projected_tokens=projected_tokens)
+            if self._quota_tracker is not None
+            else {}
+        )
+
         eligible, rejected = self._hard_rules.filter(
             models=target_models,
             signals=signals,
@@ -210,6 +224,7 @@ class PolicyEngine:
             resolved_privacy=resolved_privacy,
             resolved_task=resolved_task,
             budget_snapshot=budget_snapshot,
+            quota_snapshot=quota_snapshot,
         )
 
         scored = self._scorer.score(
@@ -256,6 +271,11 @@ class PolicyEngine:
             summary_es=summary_es,
         )
 
+    def _format_latency_range(self, low_s: float, high_s: float) -> str:
+        if high_s >= 120.0:
+            return f"~{low_s / 60.0:.1f}–{high_s / 60.0:.1f} min"
+        return f"~{low_s:.1f}–{high_s:.1f} s"
+
     def _build_summary_es(
         self,
         requested_model: str,
@@ -278,7 +298,9 @@ class PolicyEngine:
             if best.cost_type == CostType.FREE_LOCAL
             else f"~{best.estimated_cost_eur.min:.4f}–{best.estimated_cost_eur.max:.4f} EUR"
         )
-        lat_str = f"~{best.estimated_latency_s.min:.1f}–{best.estimated_latency_s.max:.1f} s"
+        lat_str = self._format_latency_range(
+            best.estimated_latency_s.min, best.estimated_latency_s.max
+        )
         if len(candidates) == 1:
             return f"Recomendado '{best.model_id}' ({cost_str}, {lat_str})."
 
@@ -288,7 +310,9 @@ class PolicyEngine:
             if alt.cost_type == CostType.FREE_LOCAL
             else f"~{alt.estimated_cost_eur.min:.4f}–{alt.estimated_cost_eur.max:.4f} EUR"
         )
-        alt_lat = f"~{alt.estimated_latency_s.min:.1f}–{alt.estimated_latency_s.max:.1f} s"
+        alt_lat = self._format_latency_range(
+            alt.estimated_latency_s.min, alt.estimated_latency_s.max
+        )
         return (
             f"Recomendado '{best.model_id}' ({cost_str}, {lat_str}); "
             f"alternativa '{alt.model_id}' ({alt_cost}, {alt_lat})."

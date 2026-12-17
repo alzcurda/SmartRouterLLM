@@ -45,6 +45,14 @@ class RoutingMode(StrEnum):
     CONFIRM = "confirm"
 
 
+class TrafficClass(StrEnum):
+    """Queue priority class: interactive preempts normal and batch."""
+
+    INTERACTIVE = "interactive"
+    NORMAL = "normal"
+    BATCH = "batch"
+
+
 class ContentRetention(StrEnum):
     """Telemetry payload retention mode."""
 
@@ -106,6 +114,10 @@ class ValidationRules(BaseModel):
     require_valid_json: bool = False
     json_schema: dict[str, Any] | None = None
     verify_literal_evidence: LiteralEvidenceRule | None = None
+    max_unknown_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    unknown_markers: list[str] = Field(
+        default_factory=lambda: ["no consta", "n/a", "desconocido", "unknown", "null", ""]
+    )
 
 
 class RoutingMetadata(BaseModel):
@@ -119,6 +131,7 @@ class RoutingMetadata(BaseModel):
     priority: Priority | None = None
     task_type: TaskType | None = None
     mode: RoutingMode = RoutingMode.AUTO
+    traffic_class: TrafficClass = TrafficClass.NORMAL
     max_cost_eur: float | None = Field(default=None, ge=0.0)
     max_latency_s: float | None = Field(default=None, gt=0.0)
     min_quality: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -157,6 +170,9 @@ class LatencyBreakdown(BaseModel):
     prefill: EstimateRange
     decode: EstimateRange
     base: EstimateRange
+    queue_wait: EstimateRange = Field(
+        default_factory=lambda: EstimateRange(min=0.0, expected=0.0, max=0.0)
+    )
 
 
 class CandidateEstimate(BaseModel):

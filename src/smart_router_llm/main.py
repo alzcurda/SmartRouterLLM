@@ -18,7 +18,9 @@ from smart_router_llm.config.loader import (
     load_policies,
 )
 from smart_router_llm.dispatcher.executor import RequestDispatcher
+from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.ledger.budget import BudgetLedger
+from smart_router_llm.ledger.quota import QuotaTracker
 from smart_router_llm.policy.engine import PolicyEngine
 from smart_router_llm.providers.registry import ProviderRegistry
 from smart_router_llm.schemas.config import (
@@ -53,11 +55,15 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await store.initialize()
+        scheduler = ModelAwareScheduler(loaded_policies.queue)
         budget_ledger = BudgetLedger(store=store, policies=loaded_policies)
+        quota_tracker = QuotaTracker(store=store)
         policy_engine = PolicyEngine(
             registry=loaded_registry,
             policies=loaded_policies,
             budget_ledger=budget_ledger,
+            quota_tracker=quota_tracker,
+            scheduler=scheduler,
         )
         providers = ProviderRegistry(client=client)
         dispatcher = RequestDispatcher(
@@ -66,6 +72,7 @@ def create_app(
             providers=providers,
             store=store,
             policy_version=policy_version,
+            scheduler=scheduler,
         )
 
         app.state.settings = cfg
@@ -73,7 +80,9 @@ def create_app(
         app.state.policies = loaded_policies
         app.state.policy_version = policy_version
         app.state.store = store
+        app.state.scheduler = scheduler
         app.state.budget_ledger = budget_ledger
+        app.state.quota_tracker = quota_tracker
         app.state.policy_engine = policy_engine
         app.state.providers = providers
         app.state.dispatcher = dispatcher

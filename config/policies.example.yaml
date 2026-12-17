@@ -106,6 +106,12 @@ confirmation:
   # En producción (mode: auto), los errores de presupuesto/cuota devuelven error HTTP y log sin esperar aprobación externa.
   batch_default_action: auto_approve_under_threshold  # auto_approve_under_threshold | queue_and_notify | block
 
+# Cola con prioridades y agrupación por modelo para Ollama (evita recargas en CPU)
+queue:
+  enabled: true
+  max_same_model_streak: 5
+  max_queue_size: 200
+
 # Retención de contenido en telemetría (confirmada: hash_only en public/private, metadata_only en restricted)
 telemetry:
   retention_by_privacy:

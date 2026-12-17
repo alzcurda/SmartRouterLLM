@@ -1,14 +1,20 @@
-"""OpenAI-compatible and Smart Router LLM HTTP routes."""
+"""OpenAI-compatible and Smart Router LLM HTTP routes (Phases 1 & 2)."""
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from smart_router_llm.api.auth import AuthenticatedApp, require_authenticated_app
 from smart_router_llm.dispatcher.executor import RequestDispatcher, RoutingExecutionError
+from smart_router_llm.dispatcher.queue import ModelAwareScheduler
+from smart_router_llm.ledger.budget import BudgetLedger
+from smart_router_llm.ledger.quota import QuotaTracker
 from smart_router_llm.policy.engine import PolicyEngine
 from smart_router_llm.schemas.config import ModelRegistryConfig, PoliciesConfig
 from smart_router_llm.schemas.openai import (
@@ -23,11 +29,30 @@ from smart_router_llm.schemas.routing import (
     PrivacyLevel,
     RoutingMetadata,
     RoutingMode,
+    RoutingPlan,
     TaskType,
+    TrafficClass,
 )
 from smart_router_llm.telemetry.store import DecisionRecord, TelemetryStore, new_id
 
 router = APIRouter()
+
+
+class ConfirmActionRequest(BaseModel):
+    """Payload for POST /v1/router/confirm/{decision_id}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["approve", "cancel"]
+    model_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class BatchEstimateRequest(BaseModel):
+    """Payload for POST /v1/router/estimate/batch (training/evaluation cost preview)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requests: list[ChatCompletionRequest] = Field(min_length=1, max_length=5000)
 
 
 def _ascii_safe_header(value: str, max_len: int = 240) -> str:
@@ -52,6 +77,7 @@ def _extract_routing_metadata(
         "x-smartrouter-priority": "priority",
         "x-smartrouter-task-type": "task_type",
         "x-smartrouter-mode": "mode",
+        "x-smartrouter-traffic-class": "traffic_class",
         "x-smartrouter-max-cost-eur": "max_cost_eur",
         "x-smartrouter-max-latency-s": "max_latency_s",
         "x-smartrouter-min-quality": "min_quality",
@@ -67,7 +93,6 @@ def _extract_routing_metadata(
         merged.update(body_data)
 
     try:
-        # Validate enum / float conversions cleanly
         if "privacy" in merged and isinstance(merged["privacy"], str):
             merged["privacy"] = PrivacyLevel(merged["privacy"].lower())
         if "priority" in merged and isinstance(merged["priority"], str):
@@ -76,6 +101,8 @@ def _extract_routing_metadata(
             merged["task_type"] = TaskType(merged["task_type"].lower())
         if "mode" in merged and isinstance(merged["mode"], str):
             merged["mode"] = RoutingMode(merged["mode"].lower())
+        if "traffic_class" in merged and isinstance(merged["traffic_class"], str):
+            merged["traffic_class"] = TrafficClass(merged["traffic_class"].lower())
         return RoutingMetadata.model_validate(merged)
     except ValueError as exc:
         raise HTTPException(
@@ -93,17 +120,57 @@ def _attach_router_headers(response: Response, meta: SmartRouterResponseMetadata
     response.headers["X-SmartRouter-Cost-Eur"] = f"{meta.cost_eur:.6f}"
 
 
+def _build_estimate_body(
+    *,
+    decision_id: str,
+    status_label: str,
+    plan: RoutingPlan,
+    expires_at: str | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "decision_id": decision_id,
+        "status": status_label,
+        "input_tokens_estimate": plan.signals.input_tokens_estimate.model_dump(mode="json"),
+        "output_tokens_estimate": plan.signals.output_tokens_estimate.model_dump(mode="json"),
+        "recommended_model": plan.candidates[0].model_id if plan.candidates else None,
+        "summary_es": plan.summary_es,
+        "options": [c.model_dump(mode="json") for c in plan.candidates],
+        "rejected": [r.model_dump(mode="json") for r in plan.rejected],
+    }
+    if expires_at is not None:
+        body["expires_at"] = expires_at
+        body["confirm_url"] = f"/v1/router/confirm/{decision_id}"
+    return body
+
+
+def _exceeds_confirmation_threshold(plan: RoutingPlan, policies: PoliciesConfig) -> bool:
+    if not plan.candidates:
+        return False
+    best = plan.candidates[0]
+    cfg = policies.confirmation
+    return (
+        best.estimated_cost_eur.expected > cfg.cost_threshold_eur
+        or best.estimated_latency_s.expected > cfg.latency_threshold_s
+    )
+
+
 @router.get("/healthz")
 async def healthz(request: Request) -> dict[str, Any]:
-    """Lightweight health check verifying SQLite and loaded registry."""
+    """Lightweight health check verifying SQLite, loaded registry, and queue depth."""
     store: TelemetryStore = request.app.state.store
     registry: ModelRegistryConfig = request.app.state.registry
+    scheduler: ModelAwareScheduler = request.app.state.scheduler
     db_ok = await store.health_check()
     enabled_models = [m.id for m in registry.models if m.enabled]
+    q_stats = scheduler.stats()
     return {
         "status": "ok" if db_ok else "degraded",
         "db_ok": db_ok,
         "enabled_models_count": len(enabled_models),
+        "queue": {
+            "active": q_stats["total_active"],
+            "queued": q_stats["total_queued"],
+        },
     }
 
 
@@ -179,19 +246,85 @@ async def chat_completions(
         return JSONResponse(
             status_code=200,
             headers={"X-SmartRouter-Decision-Id": decision_id},
-            content={
-                "decision_id": decision_id,
-                "status": "estimated",
-                "input_tokens_estimate": plan.signals.input_tokens_estimate.model_dump(mode="json"),
-                "output_tokens_estimate": plan.signals.output_tokens_estimate.model_dump(
-                    mode="json"
-                ),
-                "recommended_model": plan.candidates[0].model_id if plan.candidates else None,
-                "summary_es": plan.summary_es,
-                "options": [c.model_dump(mode="json") for c in plan.candidates],
-                "rejected": [r.model_dump(mode="json") for r in plan.rejected],
-            },
+            content=_build_estimate_body(
+                decision_id=decision_id, status_label="estimated", plan=plan
+            ),
         )
+
+    if metadata.mode == RoutingMode.CONFIRM and plan.candidates:
+        over_threshold = _exceeds_confirmation_threshold(plan, policies)
+        action_policy = policies.confirmation.batch_default_action
+        must_pause = over_threshold or action_policy == "queue_and_notify"
+        if must_pause:
+            if action_policy == "block" and over_threshold:
+                raise HTTPException(
+                    status_code=402,
+                    detail={
+                        "error": {
+                            "message": (
+                                f"Petición bloqueada por política de confirmación: "
+                                f"{plan.summary_es}"
+                            ),
+                            "type": "confirmation_blocked",
+                        }
+                    },
+                )
+            decision_id = new_id()
+            expires_at = (
+                datetime.now(UTC) + timedelta(seconds=policies.confirmation.pending_ttl_s)
+            ).isoformat()
+            retention = policies.telemetry.retention_for(plan.resolved_privacy)
+            await store.save_decision(
+                DecisionRecord(
+                    decision_id=decision_id,
+                    app=plan.resolved_app,
+                    tag=metadata.tag,
+                    requested_model=plan.requested_model,
+                    mode=str(metadata.mode),
+                    privacy_level=plan.resolved_privacy,
+                    priority=str(plan.resolved_priority),
+                    task_type=str(plan.resolved_task_type),
+                    policy_version=http_request.app.state.policy_version,
+                    signals=plan.signals.model_dump(mode="json"),
+                    candidates=[c.model_dump(mode="json") for c in plan.candidates],
+                    rejected=[r.model_dump(mode="json") for r in plan.rejected],
+                    selected_model=plan.candidates[0].model_id,
+                    selection_reason=plan.summary_es,
+                    status="awaiting_confirmation",
+                    escalation_count=0,
+                    total_input_tokens=0,
+                    total_output_tokens=0,
+                    total_cost_eur=0.0,
+                    total_latency_ms=0,
+                    content_retention=retention,
+                    prompt_messages=[m.model_dump(exclude_none=True) for m in payload.messages],
+                )
+            )
+            resolved_meta_payload = metadata.model_copy(
+                update={
+                    "privacy": plan.resolved_privacy,
+                    "priority": plan.resolved_priority,
+                    "task_type": plan.resolved_task_type,
+                }
+            ).model_dump(mode="json")
+            await store.save_pending_confirmation(
+                decision_id=decision_id,
+                expires_at=expires_at,
+                app=plan.resolved_app,
+                include_response_metadata=auth_app.include_response_metadata,
+                request_payload=payload.model_dump(mode="json", exclude={"smart_router"}),
+                metadata_payload=resolved_meta_payload,
+            )
+            return JSONResponse(
+                status_code=202,
+                headers={"X-SmartRouter-Decision-Id": decision_id},
+                content=_build_estimate_body(
+                    decision_id=decision_id,
+                    status_label="awaiting_confirmation",
+                    plan=plan,
+                    expires_at=expires_at,
+                ),
+            )
 
     if payload.stream:
         try:
@@ -242,3 +375,325 @@ async def chat_completions(
 
     _attach_router_headers(response, result.metadata)
     return result.response
+
+
+@router.post("/v1/router/estimate", response_model=None)
+async def router_estimate(
+    payload: ChatCompletionRequest,
+    http_request: Request,
+    response: Response,
+    auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> ChatCompletionResponse | JSONResponse | StreamingResponse:
+    """Dedicated endpoint for cost/latency estimation without executing any model."""
+    meta = (
+        payload.smart_router.model_copy(update={"mode": RoutingMode.ESTIMATE})
+        if (payload.smart_router is not None)
+        else RoutingMetadata(mode=RoutingMode.ESTIMATE)
+    )
+    forced_payload = payload.model_copy(update={"smart_router": meta, "stream": False})
+    return await chat_completions(
+        payload=forced_payload,
+        http_request=http_request,
+        response=response,
+        auth_app=auth_app,
+    )
+
+
+@router.post("/v1/router/estimate/batch")
+async def router_estimate_batch(
+    batch: BatchEstimateRequest,
+    http_request: Request,
+    auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Estimate total cost and runtime ranges for a training or evaluation batch."""
+    policy_engine: PolicyEngine = http_request.app.state.policy_engine
+
+    total_cost = {"min": 0.0, "expected": 0.0, "max": 0.0}
+    total_latency = {"min": 0.0, "expected": 0.0, "max": 0.0}
+    by_model: dict[str, dict[str, Any]] = {}
+    unroutable = 0
+    has_unverified = False
+
+    for item in batch.requests:
+        meta = item.smart_router or RoutingMetadata(mode=RoutingMode.ESTIMATE)
+        plan = await policy_engine.plan(
+            request=item,
+            metadata=meta,
+            authenticated_app=auth_app.name,
+        )
+        if not plan.candidates:
+            unroutable += 1
+            continue
+        best = plan.candidates[0]
+        total_cost["min"] += best.estimated_cost_eur.min
+        total_cost["expected"] += best.estimated_cost_eur.expected
+        total_cost["max"] += best.estimated_cost_eur.max
+        total_latency["min"] += best.estimated_latency_s.min
+        total_latency["expected"] += best.estimated_latency_s.expected
+        total_latency["max"] += best.estimated_latency_s.max
+        has_unverified = has_unverified or best.contains_unverified_assumptions
+
+        # Also accumulate per-model comparison across all eligible options
+        for opt in plan.candidates:
+            entry = by_model.setdefault(
+                opt.model_id,
+                {
+                    "model_id": opt.model_id,
+                    "provider": opt.provider,
+                    "cost_type": str(opt.cost_type),
+                    "eligible_requests": 0,
+                    "recommended_count": 0,
+                    "estimated_cost_eur": {"min": 0.0, "expected": 0.0, "max": 0.0},
+                    "estimated_latency_s": {"min": 0.0, "expected": 0.0, "max": 0.0},
+                },
+            )
+            entry["eligible_requests"] += 1
+            if opt.model_id == best.model_id:
+                entry["recommended_count"] += 1
+            entry["estimated_cost_eur"]["min"] += opt.estimated_cost_eur.min
+            entry["estimated_cost_eur"]["expected"] += opt.estimated_cost_eur.expected
+            entry["estimated_cost_eur"]["max"] += opt.estimated_cost_eur.max
+            entry["estimated_latency_s"]["min"] += opt.estimated_latency_s.min
+            entry["estimated_latency_s"]["expected"] += opt.estimated_latency_s.expected
+            entry["estimated_latency_s"]["max"] += opt.estimated_latency_s.max
+
+    for entry in by_model.values():
+        for k in ("min", "expected", "max"):
+            entry["estimated_cost_eur"][k] = round(entry["estimated_cost_eur"][k], 6)
+            entry["estimated_latency_s"][k] = round(entry["estimated_latency_s"][k], 2)
+
+    rounded_cost = {k: round(v, 6) for k, v in total_cost.items()}
+    rounded_lat = {k: round(v, 2) for k, v in total_latency.items()}
+    lat_label = (
+        f"~{rounded_lat['min'] / 60.0:.1f}–{rounded_lat['max'] / 60.0:.1f} min"
+        if rounded_lat["max"] >= 120.0
+        else f"~{rounded_lat['min']:.1f}–{rounded_lat['max']:.1f} s"
+    )
+    summary_es = (
+        f"Lote de {len(batch.requests)} peticiones ({unroutable} no enrutables): "
+        f"coste estimado ~{rounded_cost['min']:.4f}–{rounded_cost['max']:.4f} EUR, "
+        f"tiempo acumulado estimado {lat_label}."
+    )
+    return {
+        "total_requests": len(batch.requests),
+        "unroutable_requests": unroutable,
+        "recommended_plan_cost_eur": rounded_cost,
+        "recommended_plan_latency_s": rounded_lat,
+        "contains_unverified_assumptions": has_unverified,
+        "summary_es": summary_es,
+        "by_model": sorted(
+            by_model.values(),
+            key=lambda m: (-m["recommended_count"], m["estimated_cost_eur"]["expected"]),
+        ),
+    }
+
+
+@router.post("/v1/router/confirm/{decision_id}", response_model=None)
+async def confirm_decision(
+    decision_id: str,
+    body: ConfirmActionRequest,
+    http_request: Request,
+    response: Response,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> ChatCompletionResponse | JSONResponse:
+    """Approve (optionally overriding model_id) or cancel a pending confirmation."""
+    store: TelemetryStore = http_request.app.state.store
+    policy_engine: PolicyEngine = http_request.app.state.policy_engine
+    dispatcher: RequestDispatcher = http_request.app.state.dispatcher
+
+    pending = await store.get_pending_confirmation(decision_id)
+    if pending is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No existe confirmación pendiente con decision_id='{decision_id}'.",
+        )
+    if pending["status"] != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"La confirmación '{decision_id}' ya fue procesada "
+                f"(estado='{pending['status']}')."
+            ),
+        )
+
+    expires_at = datetime.fromisoformat(pending["expires_at"])
+    if datetime.now(UTC) > expires_at:
+        await store.update_pending_confirmation_status(decision_id, "expired")
+        await store.update_decision_status(
+            decision_id, "cancelled", "Confirmación expirada por TTL."
+        )
+        raise HTTPException(
+            status_code=410,
+            detail=f"La confirmación '{decision_id}' ha expirado.",
+        )
+
+    if body.action == "cancel":
+        await store.update_pending_confirmation_status(decision_id, "cancelled")
+        await store.update_decision_status(
+            decision_id, "cancelled", "Cancelada explícitamente por el cliente."
+        )
+        return JSONResponse(
+            status_code=200,
+            content={"decision_id": decision_id, "status": "cancelled"},
+        )
+
+    # Approve and execute (still enforcing all hard rules!)
+    raw_req = json.loads(pending["request_json"])
+    raw_meta = json.loads(pending["metadata_json"])
+    if body.model_id is not None:
+        raw_req["model"] = body.model_id
+    req_obj = ChatCompletionRequest.model_validate(raw_req)
+    meta_obj = RoutingMetadata.model_validate(raw_meta).model_copy(
+        update={"mode": RoutingMode.AUTO}
+    )
+
+    plan = await policy_engine.plan(
+        request=req_obj,
+        metadata=meta_obj,
+        authenticated_app=str(pending["app"]),
+    )
+    await store.update_pending_confirmation_status(decision_id, "approved")
+
+    try:
+        result = await dispatcher.dispatch(
+            plan=plan,
+            request=req_obj,
+            metadata=meta_obj,
+            include_response_metadata=bool(pending["include_response_metadata"]),
+            decision_id=decision_id,
+        )
+    except RoutingExecutionError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={
+                "error": {
+                    "message": str(exc),
+                    "type": exc.error_type,
+                    "decision_id": exc.decision_id,
+                }
+            },
+        ) from exc
+
+    _attach_router_headers(response, result.metadata)
+    return result.response
+
+
+@router.get("/v1/router/usage")
+async def router_usage(
+    http_request: Request,
+    period: Literal["today", "month", "all"] = Query(default="month"),
+    since: str | None = Query(default=None),
+    until: str | None = Query(default=None),
+    app: str | None = Query(default=None),
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Return spend, token usage, budget remaining, and subscription quota summary."""
+    store: TelemetryStore = http_request.app.state.store
+    policies: PoliciesConfig = http_request.app.state.policies
+    registry: ModelRegistryConfig = http_request.app.state.registry
+    budget_ledger: BudgetLedger = http_request.app.state.budget_ledger
+    quota_tracker: QuotaTracker = http_request.app.state.quota_tracker
+
+    now = datetime.now(UTC)
+    effective_since = since
+    if effective_since is None:
+        if period == "today":
+            effective_since = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        elif period == "month":
+            effective_since = now.replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0
+            ).isoformat()
+
+    summary = await store.get_usage_summary(since_iso=effective_since, until_iso=until, app=app)
+    snapshot = await budget_ledger.get_snapshot(app=app or "default", now=now)
+    g_lim = policies.budgets.global_budget
+    quotas_map = await quota_tracker.snapshot_all(registry.models, now=now)
+
+    return {
+        "period": period,
+        "since": effective_since,
+        "until": until,
+        "currency": policies.currency.base,
+        **summary,
+        "budgets": {
+            "global": {
+                "daily_spent_eur": round(snapshot.global_daily_eur, 6),
+                "daily_limit_eur": g_lim.daily_eur,
+                "daily_remaining_eur": (
+                    round(max(0.0, g_lim.daily_eur - snapshot.global_daily_eur), 6)
+                    if g_lim.daily_eur is not None
+                    else None
+                ),
+                "monthly_spent_eur": round(snapshot.global_monthly_eur, 6),
+                "monthly_limit_eur": g_lim.monthly_eur,
+                "monthly_remaining_eur": (
+                    round(max(0.0, g_lim.monthly_eur - snapshot.global_monthly_eur), 6)
+                    if g_lim.monthly_eur is not None
+                    else None
+                ),
+            }
+        },
+        "quotas": [
+            {
+                "model_id": q.model_id,
+                "unit": q.unit,
+                "limit": q.limit,
+                "used": q.used,
+                "remaining": q.remaining,
+                "reset_window": q.reset_window,
+                "exhausted": q.exhausted,
+            }
+            for q in quotas_map.values()
+        ],
+    }
+
+
+@router.get("/v1/router/queue")
+async def router_queue(
+    http_request: Request,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Inspect active concurrency, queue depth, and warm Ollama model per pool."""
+    scheduler: ModelAwareScheduler = http_request.app.state.scheduler
+    return scheduler.stats()
+
+
+@router.get("/v1/router/decisions/{decision_id}")
+async def get_decision_detail(
+    decision_id: str,
+    http_request: Request,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """Inspect a stored routing decision and its execution attempts."""
+    store: TelemetryStore = http_request.app.state.store
+    decision = await store.get_decision(decision_id)
+    if decision is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Decisión '{decision_id}' no encontrada.",
+        )
+    attempts = await store.get_attempts(decision_id)
+    return {
+        "decision_id": decision["decision_id"],
+        "created_at": decision["created_at"],
+        "app": decision["app"],
+        "tag": decision["tag"],
+        "requested_model": decision["requested_model"],
+        "mode": decision["mode"],
+        "privacy_level": decision["privacy_level"],
+        "priority": decision["priority"],
+        "task_type": decision["task_type"],
+        "selected_model": decision["selected_model"],
+        "selection_reason": decision["selection_reason"],
+        "status": decision["status"],
+        "escalation_count": decision["escalation_count"],
+        "total_input_tokens": decision["total_input_tokens"],
+        "total_output_tokens": decision["total_output_tokens"],
+        "total_cost_eur": decision["total_cost_eur"],
+        "total_latency_ms": decision["total_latency_ms"],
+        "content_retention": decision["content_retention"],
+        "signals": json.loads(decision["signals_json"]),
+        "candidates": json.loads(decision["candidates_json"]),
+        "rejected": json.loads(decision["rejected_json"]),
+        "attempts": attempts,
+    }

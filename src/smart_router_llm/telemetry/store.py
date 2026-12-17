@@ -78,11 +78,24 @@ CREATE TABLE IF NOT EXISTS feedback_labels (
     FOREIGN KEY (decision_id) REFERENCES routing_decisions(decision_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS pending_confirmations (
+    decision_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    app TEXT NOT NULL,
+    include_response_metadata INTEGER NOT NULL DEFAULT 1,
+    request_json TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    FOREIGN KEY (decision_id) REFERENCES routing_decisions(decision_id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_decisions_created_at ON routing_decisions(created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_app_created ON routing_decisions(app, created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_model_created
     ON routing_decisions(selected_model, created_at);
 CREATE INDEX IF NOT EXISTS idx_attempts_decision_id ON execution_attempts(decision_id);
+CREATE INDEX IF NOT EXISTS idx_attempts_model_started ON execution_attempts(model_id, started_at);
 """
 
 
@@ -356,3 +369,198 @@ class TelemetryStore:
         cursor = await conn.execute("SELECT 1")
         row = await cursor.fetchone()
         return row is not None
+
+    async def save_pending_confirmation(
+        self,
+        *,
+        decision_id: str,
+        expires_at: str,
+        app: str,
+        include_response_metadata: bool,
+        request_payload: dict[str, Any],
+        metadata_payload: dict[str, Any],
+    ) -> None:
+        """Store a request awaiting explicit user/batch confirmation."""
+        conn = self._require_conn()
+        await conn.execute(
+            """
+            INSERT INTO pending_confirmations (
+                decision_id, created_at, expires_at, app,
+                include_response_metadata, request_json, metadata_json, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
+            """,
+            (
+                decision_id,
+                utc_now_iso(),
+                expires_at,
+                app,
+                1 if include_response_metadata else 0,
+                json.dumps(request_payload, ensure_ascii=False),
+                json.dumps(metadata_payload, ensure_ascii=False),
+            ),
+        )
+        await conn.commit()
+
+    async def get_pending_confirmation(self, decision_id: str) -> dict[str, Any] | None:
+        """Fetch a pending confirmation row."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "SELECT * FROM pending_confirmations WHERE decision_id = ?",
+            (decision_id,),
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row is not None else None
+
+    async def update_pending_confirmation_status(self, decision_id: str, status: str) -> None:
+        """Update confirmation status (approved, cancelled, expired)."""
+        conn = self._require_conn()
+        await conn.execute(
+            "UPDATE pending_confirmations SET status = ? WHERE decision_id = ?",
+            (status, decision_id),
+        )
+        await conn.commit()
+
+    async def update_decision_status(
+        self, decision_id: str, status: str, reason: str | None = None
+    ) -> None:
+        """Update decision status and optionally its selection_reason."""
+        conn = self._require_conn()
+        if reason is not None:
+            await conn.execute(
+                """
+                UPDATE routing_decisions
+                SET status = ?, selection_reason = ?
+                WHERE decision_id = ?
+                """,
+                (status, reason, decision_id),
+            )
+        else:
+            await conn.execute(
+                "UPDATE routing_decisions SET status = ? WHERE decision_id = ?",
+                (status, decision_id),
+            )
+        await conn.commit()
+
+    async def get_model_usage_since(self, model_id: str, since_iso: str) -> tuple[int, int]:
+        """Return (attempt_count, total_tokens) for a model since `since_iso`."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            """
+            SELECT
+                COUNT(*) AS req_count,
+                COALESCE(SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)), 0) AS toks
+            FROM execution_attempts
+            WHERE model_id = ? AND started_at >= ? AND status IN ('succeeded', 'validation_failed')
+            """,
+            (model_id, since_iso),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return (0, 0)
+        return (int(row["req_count"]), int(row["toks"]))
+
+    async def get_usage_summary(
+        self,
+        *,
+        since_iso: str | None = None,
+        until_iso: str | None = None,
+        app: str | None = None,
+    ) -> dict[str, Any]:
+        """Aggregate spend, tokens, requests, and escalations globally, by app, and by model."""
+        conn = self._require_conn()
+        clauses: list[str] = ["status IN ('succeeded', 'failed')"]
+        params: list[Any] = []
+        if since_iso is not None:
+            clauses.append("created_at >= ?")
+            params.append(since_iso)
+        if until_iso is not None:
+            clauses.append("created_at <= ?")
+            params.append(until_iso)
+        if app is not None:
+            clauses.append("app = ?")
+            params.append(app)
+        where_sql = " WHERE " + " AND ".join(clauses)
+
+        cur_tot = await conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total_requests,
+                SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                COALESCE(SUM(escalation_count), 0) AS total_escalations,
+                COALESCE(SUM(COALESCE(total_input_tokens, 0)), 0) AS input_tokens,
+                COALESCE(SUM(COALESCE(total_output_tokens, 0)), 0) AS output_tokens,
+                COALESCE(SUM(total_cost_eur), 0.0) AS total_cost_eur,
+                COALESCE(AVG(total_latency_ms), 0.0) AS avg_latency_ms
+            FROM routing_decisions
+            {where_sql}
+            """,
+            params,
+        )
+        tot_row = await cur_tot.fetchone()
+        totals = {
+            "total_requests": int(tot_row["total_requests"]) if tot_row else 0,
+            "succeeded": int(tot_row["succeeded"] or 0) if tot_row else 0,
+            "failed": int(tot_row["failed"] or 0) if tot_row else 0,
+            "total_escalations": int(tot_row["total_escalations"]) if tot_row else 0,
+            "input_tokens": int(tot_row["input_tokens"]) if tot_row else 0,
+            "output_tokens": int(tot_row["output_tokens"]) if tot_row else 0,
+            "total_cost_eur": round(float(tot_row["total_cost_eur"]), 6) if tot_row else 0.0,
+            "avg_latency_ms": round(float(tot_row["avg_latency_ms"]), 1) if tot_row else 0.0,
+        }
+
+        cur_app = await conn.execute(
+            f"""
+            SELECT
+                app,
+                COUNT(*) AS requests,
+                COALESCE(SUM(COALESCE(total_input_tokens, 0)), 0) AS input_tokens,
+                COALESCE(SUM(COALESCE(total_output_tokens, 0)), 0) AS output_tokens,
+                COALESCE(SUM(total_cost_eur), 0.0) AS cost_eur
+            FROM routing_decisions
+            {where_sql}
+            GROUP BY app
+            ORDER BY cost_eur DESC, requests DESC
+            """,
+            params,
+        )
+        by_app = [
+            {
+                "app": str(r["app"]),
+                "requests": int(r["requests"]),
+                "input_tokens": int(r["input_tokens"]),
+                "output_tokens": int(r["output_tokens"]),
+                "cost_eur": round(float(r["cost_eur"]), 6),
+            }
+            for r in await cur_app.fetchall()
+        ]
+
+        cur_model = await conn.execute(
+            f"""
+            SELECT
+                COALESCE(selected_model, 'none') AS model_id,
+                COUNT(*) AS requests,
+                COALESCE(SUM(COALESCE(total_input_tokens, 0)), 0) AS input_tokens,
+                COALESCE(SUM(COALESCE(total_output_tokens, 0)), 0) AS output_tokens,
+                COALESCE(SUM(total_cost_eur), 0.0) AS cost_eur,
+                COALESCE(AVG(total_latency_ms), 0.0) AS avg_latency_ms
+            FROM routing_decisions
+            {where_sql}
+            GROUP BY selected_model
+            ORDER BY cost_eur DESC, requests DESC
+            """,
+            params,
+        )
+        by_model = [
+            {
+                "model_id": str(r["model_id"]),
+                "requests": int(r["requests"]),
+                "input_tokens": int(r["input_tokens"]),
+                "output_tokens": int(r["output_tokens"]),
+                "cost_eur": round(float(r["cost_eur"]), 6),
+                "avg_latency_ms": round(float(r["avg_latency_ms"]), 1),
+            }
+            for r in await cur_model.fetchall()
+        ]
+
+        return {"totals": totals, "by_app": by_app, "by_model": by_model}

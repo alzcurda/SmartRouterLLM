@@ -5,13 +5,12 @@ Router y gateway ligero de modelos de IA compatible con la API de OpenAI: un ún
 ## Estado del proyecto
 
 - **Fase 0 — Investigación y decisiones:** completada ([ADRs](docs/decisions/README.md), prototipos YAML y JSON Schema).
-- **Fase 1 — MVP determinista:** completada:
-  - API OpenAI-compatible (`POST /v1/chat/completions`, `GET /v1/models`, `GET /healthz`) con autenticación por API key propia.
-  - Alias virtuales (`auto`, `auto-cheap`, `auto-fast`, `auto-best`, `auto-private`) y *passthrough* respetando reglas duras.
-  - Registro declarativo en YAML (`config/models.yaml` y `config/policies.yaml`): alta de modelos sin tocar código.
-  - Adaptadores delgados sobre `httpx`: `OllamaAdapter` (API nativa `/api/chat` con captura de `load_ms`, `prefill_ms`, `decode_ms`) y `OpenAICompatibleAdapter` (listo para Gemini API y cualquier proveedor OpenAI-compatible).
-  - Reglas duras (privacidad, capacidades, contexto, presupuestos) + heurísticas + validación (JSON, JSON Schema, evidencia literal) con escalado automático y log estructurado en SQLite (WAL).
-  - Consumo medido en reposo: **~60 MB de RAM** (objetivo < 200 MB).
+- **Fase 1 — MVP determinista:** completada y verificada en producción en DACNAS (`~42 MiB` RAM).
+- **Fase 2 — Estimación, costes y cola:** completada:
+  - **Estimación y confirmación:** `POST /v1/router/estimate`, `POST /v1/router/estimate/batch` (presupuesto agregado para lotes de entrenamiento/evaluación), `mode: confirm` (`202 Accepted` con TTL) y `POST /v1/router/confirm/{decision_id}` (`approve`/`cancel` manteniendo reglas duras de privacidad).
+  - **Costes, presupuestos y cuotas:** `GET /v1/router/usage` (resumen por periodo, aplicación, modelo, presupuestos restantes y cuotas de suscripción) y exclusión automática por cuota agotada.
+  - **Cola con prioridades y agrupación por modelo:** `ModelAwareScheduler` (`interactive` > `normal` > `batch`) con afinidad de modelo caliente en Ollama, protección anti-inanición, cancelación limpia y `GET /v1/router/queue`.
+  - **Validación ampliada e inspección:** `max_unknown_ratio` (escalado por exceso de respuestas vacías / `"no consta"`) y `GET /v1/router/decisions/{decision_id}`.
 
 ## Inicio rápido
 
