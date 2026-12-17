@@ -317,7 +317,7 @@
         <div style="overflow-x:auto; max-height: 360px; overflow-y: auto;">
           <table>
             <thead>
-              <tr><th>Modelo en Gateway</th><th>Detalle</th><th>Estado</th><th>Acción</th></tr>
+              <tr><th>Modelo en Gateway</th><th>ID al registrar</th><th>Detalle</th><th>Estado</th><th>Acción</th></tr>
             </thead>
             <tbody id="discoverBody"></tbody>
           </table>
@@ -336,7 +336,7 @@
         <div style="overflow-x:auto;">
           <table>
             <thead>
-              <tr><th>ID</th><th>Gateway / Modelo</th><th>Coste</th><th>Privacidad</th><th>Prefill / Decode</th><th>Calidad</th><th>Estado</th><th>Acciones</th></tr>
+              <tr><th>ID en Router</th><th>API Gateway</th><th>Modelo</th><th>Coste</th><th>Privacidad</th><th>Prefill / Decode</th><th>Calidad</th><th>Estado</th><th>Acciones</th></tr>
             </thead>
             <tbody id="modelsBody"></tbody>
           </table>
@@ -575,8 +575,9 @@
 
       document.getElementById('modelsBody').innerHTML = (mData.models || []).map(m => `
         <tr>
-          <td><strong>${esc(m.id)}</strong> ${m.enabled ? '<span class="badge ok">ON</span>' : '<span class="badge muted">OFF</span>'}</td>
-          <td>${esc(m.provider)} / <code>${esc(m.provider_model)}</code></td>
+          <td><code><strong>${esc(m.id)}</strong></code> ${m.enabled ? '<span class="badge ok">ON</span>' : '<span class="badge muted">OFF</span>'}</td>
+          <td><strong>${esc(m.provider_name || m.provider)}</strong><div class="kpi-label"><code>${esc(m.provider_id || '-')}</code> · <span class="badge muted">${esc(m.provider)}</span></div></td>
+          <td><code>${esc(m.provider_model)}</code></td>
           <td>${esc(m.cost_type)}</td>
           <td>${esc(m.allowed_privacy_levels.join(', '))}</td>
           <td>${m.prefill_expected_tps} / ${m.decode_expected_tps} tok/s <span class="badge ${m.perf_status === 'measured' ? 'ok' : 'warn'}">${esc(m.perf_status)}</span></td>
@@ -588,7 +589,7 @@
             <button class="danger small" onclick="deleteModel('${esc(m.id)}')">Borrar</button>
           </td>
         </tr>
-      `).join('') || '<tr><td colspan="8" class="kpi-label">Sin modelos registrados. Descubre modelos desde un API Gateway arriba.</td></tr>';
+      `).join('') || '<tr><td colspan="9" class="kpi-label">Sin modelos registrados. Descubre modelos desde un API Gateway arriba.</td></tr>';
 
       document.getElementById('shadowPre').textContent = JSON.stringify(sData, null, 2);
       document.getElementById('queuePre').textContent = JSON.stringify(qData, null, 2);
@@ -605,6 +606,7 @@
           : (it.owned_by || '-');
         return `<tr>
           <td><code>${esc(it.provider_model)}</code></td>
+          <td><code>${esc(it.suggested_id)}</code></td>
           <td class="kpi-label">${esc(detail)}</td>
           <td>${it.already_registered ? `<span class="badge ok">Registrado (${esc(it.registered_model_id)})</span>` : '<span class="badge muted">Disponible</span>'}</td>
           <td>${it.already_registered
@@ -612,7 +614,7 @@
             : `<button class="primary small" onclick="registerDiscoveredModel('${esc(it.provider_model)}','${esc(it.suggested_id)}')">Registrar</button>`
           }</td>
         </tr>`;
-      }).join('') || '<tr><td colspan="4" class="kpi-label">Ningún modelo coincide con el filtro.</td></tr>';
+      }).join('') || '<tr><td colspan="5" class="kpi-label">Ningún modelo coincide con el filtro.</td></tr>';
     }
 
     window.discoverProvider = async function(pid, name, adapterType) {

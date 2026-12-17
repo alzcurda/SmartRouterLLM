@@ -188,3 +188,96 @@ async def test_zero_yaml_boot_gateway_discovery_registration_probe_and_hot_reloa
             assert (await client.get("/v1/router/models/detail", headers=auth_headers)).json()[
                 "count"
             ] == 0
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_two_gemini_gateways_register_same_model_independently(
+    tmp_path: Path,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two Gemini gateways with different keys produce unique gateway:model IDs."""
+    monkeypatch.setenv("GEMINI_KEY_A", "key-a")
+    monkeypatch.setenv("GEMINI_KEY_B", "key-b")
+
+    app = create_app(
+        settings=RuntimeSettings(
+            models_config=str(tmp_path / "missing.yaml"),
+            policies_config=str(tmp_path / "missing_p.yaml"),
+            db_path=str(tmp_path / "two_gemini.db"),
+        ),
+        registry=ModelRegistryConfig(models=[]),
+        policies=make_test_policies(),
+        http_client=httpx.AsyncClient(),
+    )
+
+    respx.get("https://generativelanguage.googleapis.com/v1beta/openai/models").mock(
+        return_value=httpx.Response(
+            200,
+            json={"data": [{"id": "models/gemini-3.8-flash", "owned_by": "google"}]},
+        )
+    )
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            p1 = (
+                await client.post(
+                    "/v1/router/providers",
+                    headers=auth_headers,
+                    json={
+                        "provider_id": "gemini-personal",
+                        "name": "Gemini Personal",
+                        "adapter_type": "gemini",
+                        "auth_type": "bearer_env",
+                        "auth_env_var": "GEMINI_KEY_A",
+                    },
+                )
+            ).json()["provider_id"]
+            p2 = (
+                await client.post(
+                    "/v1/router/providers",
+                    headers=auth_headers,
+                    json={
+                        "provider_id": "gemini-trabajo",
+                        "name": "Gemini Trabajo",
+                        "adapter_type": "gemini",
+                        "auth_type": "bearer_env",
+                        "auth_env_var": "GEMINI_KEY_B",
+                    },
+                )
+            ).json()["provider_id"]
+
+            d1 = (
+                await client.get(f"/v1/router/providers/{p1}/discover", headers=auth_headers)
+            ).json()
+            assert d1["models"][0]["suggested_id"] == "gemini-personal:gemini-3.8-flash"
+
+            r1 = await client.post(
+                "/v1/router/models",
+                headers=auth_headers,
+                json={"provider_id": p1, "provider_model": "gemini-3.8-flash"},
+            )
+            assert r1.status_code == 201
+            assert r1.json()["id"] == "gemini-personal:gemini-3.8-flash"
+
+            d2 = (
+                await client.get(f"/v1/router/providers/{p2}/discover", headers=auth_headers)
+            ).json()
+            assert d2["models"][0]["already_registered"] is False
+            assert d2["models"][0]["suggested_id"] == "gemini-trabajo:gemini-3.8-flash"
+
+            r2 = await client.post(
+                "/v1/router/models",
+                headers=auth_headers,
+                json={"provider_id": p2, "provider_model": "gemini-3.8-flash"},
+            )
+            assert r2.status_code == 201
+            assert r2.json()["id"] == "gemini-trabajo:gemini-3.8-flash"
+
+            detail = (await client.get("/v1/router/models/detail", headers=auth_headers)).json()
+            assert detail["count"] == 2
+            by_id = {m["id"]: m for m in detail["models"]}
+            assert by_id["gemini-personal:gemini-3.8-flash"]["provider_name"] == "Gemini Personal"
+            assert by_id["gemini-trabajo:gemini-3.8-flash"]["provider_name"] == "Gemini Trabajo"

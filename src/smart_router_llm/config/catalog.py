@@ -52,9 +52,16 @@ _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
 
 def slugify_id(raw: str) -> str:
-    """Create a clean model/provider identifier."""
+    """Create a clean model/provider identifier (preserving ':' for gateway:model IDs)."""
     cleaned = _SLUG_RE.sub("-", raw.strip().lower()).strip("-")
     return cleaned[:100] or "item"
+
+
+def compose_model_id(provider_id: str, provider_model: str) -> str:
+    """Build a unique composite router ID from `(provider_id, provider_model)`."""
+    left = slugify_id(provider_id)
+    right = slugify_id(provider_model.replace(":", "-"))
+    return f"{left}:{right}"[:128]
 
 
 def list_safe_env_credentials() -> list[dict[str, Any]]:
@@ -92,6 +99,7 @@ class DynamicCatalogManager:
         self._registry = registry
         self._http = http_client
         self._model_provider_map: dict[str, str] = {}
+        self._provider_names: dict[str, str] = {}
 
     async def initialize(self) -> None:
         """Load DB catalog or seed from initial YAML registry if DB is empty."""
@@ -152,6 +160,7 @@ class DynamicCatalogManager:
             )
             self._model_provider_map[model.id] = pid
 
+        await self.reload_from_db()
         logger.info(
             "Catálogo SQLite inicializado desde configuración base: %d gateway(s), %d modelo(s).",
             len(provider_keys),
@@ -164,6 +173,7 @@ class DynamicCatalogManager:
         providers_by_id = {p["provider_id"]: p for p in await self._store.list_providers()}
         loaded: list[ModelEntry] = []
         new_map: dict[str, str] = {}
+        self._provider_names = {pid: str(p["name"]) for pid, p in providers_by_id.items()}
 
         for row in rows:
             cfg = dict(row["config"])
@@ -190,6 +200,11 @@ class DynamicCatalogManager:
     def provider_id_for_model(self, model_id: str) -> str | None:
         """Return associated provider_id for a registered model."""
         return self._model_provider_map.get(model_id)
+
+    def provider_name_for_model(self, model_id: str) -> str | None:
+        """Return human-readable provider gateway name for a registered model."""
+        pid = self._model_provider_map.get(model_id)
+        return self._provider_names.get(pid) if pid else None
 
     async def list_providers(self) -> list[dict[str, Any]]:
         """Return all providers enriched with credential readiness and registered model count."""
@@ -281,12 +296,11 @@ class DynamicCatalogManager:
         if prov is None:
             raise KeyError(f"Proveedor '{provider_id}' no encontrado.")
 
+        # Scope strictly to this provider_id so two gateways of the same adapter/endpoint
+        # (e.g. two Gemini API keys) remain completely independent.
         registered_by_provider_model: dict[str, str] = {}
         for m in self._registry.models:
-            if self._model_provider_map.get(m.id) == provider_id or (
-                m.provider == prov["adapter_type"]
-                and m.resolved_endpoint.rstrip("/") == prov["endpoint"].rstrip("/")
-            ):
+            if self._model_provider_map.get(m.id) == provider_id:
                 registered_by_provider_model[m.provider_model] = m.id
 
         auth = AuthConfig(
@@ -310,7 +324,7 @@ class DynamicCatalogManager:
                 discovered.append(
                     {
                         "provider_model": tag,
-                        "suggested_id": slugify_id(f"ollama-{tag.replace(':', '-')}"),
+                        "suggested_id": compose_model_id(provider_id, tag),
                         "size_mb": round(size_bytes / (1024 * 1024), 1),
                         "family": details.get("family"),
                         "parameter_size": details.get("parameter_size"),
@@ -333,7 +347,7 @@ class DynamicCatalogManager:
                 discovered.append(
                     {
                         "provider_model": clean_id,
-                        "suggested_id": slugify_id(clean_id),
+                        "suggested_id": compose_model_id(provider_id, clean_id),
                         "owned_by": item.get("owned_by"),
                         "already_registered": clean_id in registered_by_provider_model,
                         "registered_model_id": registered_by_provider_model.get(clean_id),
@@ -401,7 +415,14 @@ class DynamicCatalogManager:
             raise KeyError(f"Proveedor '{provider_id}' no encontrado.")
 
         is_local = prov["adapter_type"] == "ollama"
-        resolved_id = slugify_id(model_id or f"{prov['adapter_type']}-{provider_model}")
+        if model_id:
+            if ":" in model_id:
+                left, right = model_id.split(":", 1)
+                resolved_id = compose_model_id(left, right)
+            else:
+                resolved_id = slugify_id(model_id)
+        else:
+            resolved_id = compose_model_id(provider_id, provider_model)
         resolved_cost_type = cost_type or (CostType.FREE_LOCAL if is_local else CostType.PER_TOKEN)
         resolved_priv = allowed_privacy_levels or [
             PrivacyLevel(p) for p in prov["default_privacy_levels"]

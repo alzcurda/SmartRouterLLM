@@ -461,6 +461,7 @@ async def router_models_detail(
         {
             "id": m.id,
             "provider_id": catalog.provider_id_for_model(m.id),
+            "provider_name": catalog.provider_name_for_model(m.id),
             "enabled": m.enabled,
             "provider": m.provider,
             "provider_model": m.provider_model,
