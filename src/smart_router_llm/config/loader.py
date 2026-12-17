@@ -55,8 +55,20 @@ def _load_yaml_dict(path: str | Path, env: dict[str, str] | None = None) -> dict
     return expanded
 
 
-def load_model_registry(path: str | Path, env: dict[str, str] | None = None) -> ModelRegistryConfig:
+def load_model_registry(
+    path: str | Path,
+    env: dict[str, str] | None = None,
+    *,
+    allow_missing: bool = False,
+) -> ModelRegistryConfig:
     """Load and validate models.yaml, logging warnings for unverified active models."""
+    file_path = Path(path)
+    if allow_missing and not file_path.exists():
+        logger.info(
+            "No existe %s; arrancando con catálogo vacío (gestionable desde /ui y SQLite).",
+            file_path,
+        )
+        return ModelRegistryConfig(models=[])
     data = _load_yaml_dict(path, env=env)
     registry = ModelRegistryConfig.model_validate(data)
     unverified_active = [m.id for m in registry.models if m.enabled and m.has_unverified_data]
@@ -68,8 +80,17 @@ def load_model_registry(path: str | Path, env: dict[str, str] | None = None) -> 
     return registry
 
 
-def load_policies(path: str | Path, env: dict[str, str] | None = None) -> PoliciesConfig:
-    """Load and validate policies.yaml."""
+def load_policies(
+    path: str | Path,
+    env: dict[str, str] | None = None,
+    *,
+    allow_missing: bool = False,
+) -> PoliciesConfig:
+    """Load and validate policies.yaml (or return defaults when allow_missing=True)."""
+    file_path = Path(path)
+    if allow_missing and not file_path.exists():
+        logger.info("No existe %s; usando políticas por defecto.", file_path)
+        return PoliciesConfig()
     data = _load_yaml_dict(path, env=env)
     return PoliciesConfig.model_validate(data)
 

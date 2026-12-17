@@ -11,6 +11,7 @@ Este directorio recoge las decisiones técnicas no triviales de **Smart Router L
 | [ADR-003](ADR-003-registro-de-modelos-yaml.md) | Formato declarativo del registro de modelos y políticas (YAML) | Aceptada | Fase 0 |
 | [ADR-004](ADR-004-esquema-de-logs-y-telemetria.md) | Esquema de persistencia, telemetría y retención de contenido | Aceptada | Fase 0 |
 | [ADR-005](ADR-005-contrato-api-y-metadatos.md) | Contrato de API OpenAI-compatible, metadatos de enrutado y modos `estimate`/`confirm` | Aceptada | Fase 0 |
+| [ADR-006](ADR-006-catalogo-dinamico-gateways-sqlite.md) | Gestión dinámica de API Gateways (proveedores) y modelos en SQLite | Aceptada | Post-Fase 4 |
 
 ## Estados posibles
 

@@ -13,6 +13,7 @@ from fastapi import FastAPI
 
 from smart_router_llm import __version__
 from smart_router_llm.api.routes import router as api_router
+from smart_router_llm.config.catalog import DynamicCatalogManager
 from smart_router_llm.config.loader import (
     compute_policy_version,
     load_model_registry,
@@ -51,8 +52,14 @@ def create_app(
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
 
-    loaded_registry = registry or load_model_registry(cfg.models_config)
-    loaded_policies = policies or load_policies(cfg.policies_config)
+    loaded_registry = (
+        registry
+        if registry is not None
+        else load_model_registry(cfg.models_config, allow_missing=True)
+    )
+    loaded_policies = (
+        policies if policies is not None else load_policies(cfg.policies_config, allow_missing=True)
+    )
     policy_version = compute_policy_version(loaded_policies)
     store = TelemetryStore(cfg.db_path)
     owns_client = http_client is None
@@ -67,6 +74,12 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await store.initialize()
+        catalog = DynamicCatalogManager(
+            store=store,
+            registry=loaded_registry,
+            http_client=client,
+        )
+        await catalog.initialize()
         if loaded_policies.learning.auto_load_calibrations:
             saved_cals = await store.get_calibrations()
             if saved_cals:
@@ -113,6 +126,7 @@ def create_app(
 
         app.state.settings = cfg
         app.state.registry = loaded_registry
+        app.state.catalog = catalog
         app.state.policies = loaded_policies
         app.state.policy_version = policy_version
         app.state.store = store

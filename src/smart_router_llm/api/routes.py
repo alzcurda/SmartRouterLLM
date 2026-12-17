@@ -23,6 +23,11 @@ from smart_router_llm.api.auth import (
     require_admin_app,
     require_authenticated_app,
 )
+from smart_router_llm.config.catalog import (
+    AdapterType,
+    DynamicCatalogManager,
+    list_safe_env_credentials,
+)
 from smart_router_llm.dispatcher.executor import RequestDispatcher, RoutingExecutionError
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.learning.calibrator import EmpiricalCalibrator
@@ -31,6 +36,8 @@ from smart_router_llm.ledger.budget import BudgetLedger
 from smart_router_llm.ledger.quota import QuotaTracker
 from smart_router_llm.policy.engine import PolicyEngine
 from smart_router_llm.policy.shadow import ShadowEvaluator
+from smart_router_llm.providers.base import ProviderError
+from smart_router_llm.providers.registry import ProviderRegistry
 from smart_router_llm.schemas.config import ModelRegistryConfig, PoliciesConfig
 from smart_router_llm.schemas.openai import (
     ChatCompletionRequest,
@@ -40,6 +47,7 @@ from smart_router_llm.schemas.openai import (
     SmartRouterResponseMetadata,
 )
 from smart_router_llm.schemas.routing import (
+    CostType,
     Priority,
     PrivacyLevel,
     RoutingMetadata,
@@ -109,6 +117,63 @@ class CreateApiKeyRequest(BaseModel):
     app_name: str = Field(min_length=1, max_length=64)
     role: Literal["client", "admin"] = "client"
     include_response_metadata: bool = True
+
+
+class UpsertProviderRequest(BaseModel):
+    """Payload for POST /v1/router/providers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: str | None = Field(default=None, min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=100)
+    adapter_type: AdapterType
+    endpoint: str | None = None
+    auth_type: Literal["none", "bearer_env", "anthropic_key_env", "header_env"] | None = None
+    auth_env_var: str | None = None
+    auth_header_name: str | None = None
+    default_privacy_levels: list[PrivacyLevel] | None = None
+    is_enabled: bool = True
+
+
+class PullOllamaModelRequest(BaseModel):
+    """Payload for POST /v1/router/providers/{provider_id}/ollama/pull."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_tag: str = Field(min_length=1, max_length=128)
+
+
+class RegisterModelRequest(BaseModel):
+    """Payload for POST /v1/router/models."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: str = Field(min_length=1, max_length=64)
+    provider_model: str = Field(min_length=1, max_length=160)
+    model_id: str | None = Field(default=None, min_length=1, max_length=128)
+    enabled: bool = True
+    cost_type: CostType | None = None
+    currency: str = Field(default="USD", min_length=3, max_length=3)
+    input_per_1m_tokens: float = Field(default=0.0, ge=0.0)
+    output_per_1m_tokens: float = Field(default=0.0, ge=0.0)
+    allowed_privacy_levels: list[PrivacyLevel] | None = None
+    max_context_tokens: int | None = Field(default=None, gt=0)
+    quality_default: float | None = Field(default=None, ge=0.0, le=1.0)
+    timeout_s: float | None = Field(default=None, gt=0.0)
+
+
+class UpdateModelRequest(BaseModel):
+    """Payload for PATCH /v1/router/models/{model_id}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    input_per_1m_tokens: float | None = Field(default=None, ge=0.0)
+    output_per_1m_tokens: float | None = Field(default=None, ge=0.0)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    quality_default: float | None = Field(default=None, ge=0.0, le=1.0)
+    timeout_s: float | None = Field(default=None, gt=0.0)
+    allowed_privacy_levels: list[PrivacyLevel] | None = None
 
 
 _DASHBOARD_HTML = (Path(__file__).resolve().parent.parent / "ui" / "dashboard.html").read_text(
@@ -391,24 +456,219 @@ async def router_models_detail(
 ) -> dict[str, Any]:
     """Return detailed model registry metadata for the dashboard."""
     registry: ModelRegistryConfig = http_request.app.state.registry
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
     items = [
         {
             "id": m.id,
+            "provider_id": catalog.provider_id_for_model(m.id),
             "enabled": m.enabled,
             "provider": m.provider,
             "provider_model": m.provider_model,
             "cost_type": str(m.cost.type),
+            "currency": m.cost.currency,
+            "input_per_1m_tokens": m.cost.input_per_1m_tokens,
+            "output_per_1m_tokens": m.cost.output_per_1m_tokens,
             "allowed_privacy_levels": sorted(str(p) for p in m.allowed_privacy_levels),
             "prefill_expected_tps": m.performance.prefill_tokens_per_s.expected,
             "decode_expected_tps": m.performance.decode_tokens_per_s.expected,
             "perf_status": str(m.performance.verification_status),
             "quality_default": m.quality_profile.default,
             "quality_status": str(m.quality_profile.verification_status),
+            "timeout_s": m.limits.timeout_s,
             "has_unverified_data": m.has_unverified_data,
         }
         for m in registry.models
     ]
     return {"count": len(items), "models": items}
+
+
+@router.get("/v1/router/providers")
+async def list_providers(
+    http_request: Request,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """List configured API Gateways (providers) and safe env var readiness."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    providers = await catalog.list_providers()
+    return {
+        "count": len(providers),
+        "providers": providers,
+        "env_credentials": list_safe_env_credentials(),
+    }
+
+
+@router.post("/v1/router/providers", status_code=201)
+async def upsert_provider(
+    body: UpsertProviderRequest,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Create or update an API Gateway in SQLite (admin only, hot-reloads)."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    try:
+        saved = await catalog.upsert_provider(
+            provider_id=body.provider_id,
+            name=body.name,
+            adapter_type=body.adapter_type,
+            endpoint=body.endpoint,
+            auth_type=body.auth_type,
+            auth_env_var=body.auth_env_var,
+            auth_header_name=body.auth_header_name,
+            default_privacy_levels=(
+                [str(p) for p in body.default_privacy_levels]
+                if body.default_privacy_levels is not None
+                else None
+            ),
+            is_enabled=body.is_enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return saved
+
+
+@router.delete("/v1/router/providers/{provider_id}")
+async def delete_provider(
+    provider_id: str,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Delete an API Gateway from SQLite (admin only)."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    deleted = await catalog.delete_provider(provider_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Proveedor '{provider_id}' no encontrado.")
+    return {"provider_id": provider_id, "status": "deleted"}
+
+
+@router.get("/v1/router/providers/{provider_id}/discover")
+async def discover_provider_models(
+    provider_id: str,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Discover available models live from a configured API Gateway."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    try:
+        return await catalog.discover_models(provider_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Error descubriendo modelos en '{provider_id}': {exc}",
+        ) from exc
+
+
+@router.post("/v1/router/providers/{provider_id}/ollama/pull")
+async def pull_ollama_model(
+    provider_id: str,
+    body: PullOllamaModelRequest,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Download a model tag inside an Ollama API Gateway."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    try:
+        return await catalog.pull_ollama_model(provider_id, body.model_tag)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Error descargando '{body.model_tag}' en Ollama: {exc}",
+        ) from exc
+
+
+@router.post("/v1/router/models", status_code=201)
+async def register_model(
+    body: RegisterModelRequest,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Register a model from an existing API Gateway in SQLite and hot-reload."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    try:
+        entry = await catalog.register_model(
+            provider_id=body.provider_id,
+            provider_model=body.provider_model,
+            model_id=body.model_id,
+            enabled=body.enabled,
+            cost_type=body.cost_type,
+            currency=body.currency,
+            input_per_1m_tokens=body.input_per_1m_tokens,
+            output_per_1m_tokens=body.output_per_1m_tokens,
+            allowed_privacy_levels=body.allowed_privacy_levels,
+            max_context_tokens=body.max_context_tokens,
+            quality_default=body.quality_default,
+            timeout_s=body.timeout_s,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"id": entry.id, "enabled": entry.enabled, "provider": entry.provider}
+
+
+@router.patch("/v1/router/models/{model_id}")
+async def update_model(
+    model_id: str,
+    body: UpdateModelRequest,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Toggle enabled state or update pricing/quality/timeout of a model in hot reload."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    try:
+        entry = await catalog.update_model(
+            model_id,
+            enabled=body.enabled,
+            input_per_1m_tokens=body.input_per_1m_tokens,
+            output_per_1m_tokens=body.output_per_1m_tokens,
+            currency=body.currency,
+            quality_default=body.quality_default,
+            timeout_s=body.timeout_s,
+            allowed_privacy_levels=body.allowed_privacy_levels,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "id": entry.id,
+        "enabled": entry.enabled,
+        "quality_default": entry.quality_profile.default,
+    }
+
+
+@router.delete("/v1/router/models/{model_id}")
+async def delete_model(
+    model_id: str,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Delete a model from SQLite and hot-reload."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    deleted = await catalog.delete_model(model_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Modelo '{model_id}' no encontrado.")
+    return {"model_id": model_id, "status": "deleted"}
+
+
+@router.post("/v1/router/models/{model_id}/probe")
+async def probe_model(
+    model_id: str,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Run a quick live connectivity and speed probe against a registered model."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    providers: ProviderRegistry = http_request.app.state.providers
+    try:
+        return await catalog.probe_model(model_id, providers)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/v1/router/keys")

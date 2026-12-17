@@ -126,6 +126,30 @@ CREATE TABLE IF NOT EXISTS api_keys (
     last_used_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS providers (
+    provider_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    adapter_type TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    auth_type TEXT NOT NULL DEFAULT 'none',
+    auth_env_var TEXT,
+    auth_header_name TEXT,
+    default_privacy_levels_json TEXT NOT NULL,
+    is_enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS registered_models (
+    model_id TEXT PRIMARY KEY,
+    provider_id TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    config_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (provider_id) REFERENCES providers(provider_id) ON DELETE SET NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_decisions_created_at ON routing_decisions(created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_app_created ON routing_decisions(app, created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_model_created
@@ -136,6 +160,7 @@ CREATE INDEX IF NOT EXISTS idx_feedback_decision_id ON feedback_labels(decision_
 CREATE INDEX IF NOT EXISTS idx_shadow_policy_created
     ON shadow_evaluations(candidate_policy, created_at);
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
+CREATE INDEX IF NOT EXISTS idx_registered_models_provider ON registered_models(provider_id);
 """
 
 
@@ -992,6 +1017,177 @@ class TelemetryStore:
             WHERE key_id = ? AND is_active = 1
             """,
             (utc_now_iso(), key_id),
+        )
+        await conn.commit()
+        return cursor.rowcount > 0
+
+    async def upsert_provider(
+        self,
+        *,
+        provider_id: str,
+        name: str,
+        adapter_type: str,
+        endpoint: str,
+        auth_type: str,
+        auth_env_var: str | None,
+        auth_header_name: str | None,
+        default_privacy_levels: list[str],
+        is_enabled: bool = True,
+    ) -> dict[str, Any]:
+        """Insert or update an API gateway / provider definition in SQLite."""
+        conn = self._require_conn()
+        now = utc_now_iso()
+        privacy_json = json.dumps(default_privacy_levels, ensure_ascii=False)
+        await conn.execute(
+            """
+            INSERT INTO providers (
+                provider_id, name, adapter_type, endpoint, auth_type,
+                auth_env_var, auth_header_name, default_privacy_levels_json,
+                is_enabled, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(provider_id) DO UPDATE SET
+                name = excluded.name,
+                adapter_type = excluded.adapter_type,
+                endpoint = excluded.endpoint,
+                auth_type = excluded.auth_type,
+                auth_env_var = excluded.auth_env_var,
+                auth_header_name = excluded.auth_header_name,
+                default_privacy_levels_json = excluded.default_privacy_levels_json,
+                is_enabled = excluded.is_enabled,
+                updated_at = excluded.updated_at
+            """,
+            (
+                provider_id,
+                name,
+                adapter_type,
+                endpoint,
+                auth_type,
+                auth_env_var,
+                auth_header_name,
+                privacy_json,
+                1 if is_enabled else 0,
+                now,
+                now,
+            ),
+        )
+        await conn.commit()
+        saved = await self.get_provider(provider_id)
+        assert saved is not None
+        return saved
+
+    async def get_provider(self, provider_id: str) -> dict[str, Any] | None:
+        """Fetch a single provider gateway by id."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "SELECT * FROM providers WHERE provider_id = ?",
+            (provider_id,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "provider_id": str(row["provider_id"]),
+            "name": str(row["name"]),
+            "adapter_type": str(row["adapter_type"]),
+            "endpoint": str(row["endpoint"]),
+            "auth_type": str(row["auth_type"]),
+            "auth_env_var": row["auth_env_var"],
+            "auth_header_name": row["auth_header_name"],
+            "default_privacy_levels": json.loads(row["default_privacy_levels_json"]),
+            "is_enabled": bool(row["is_enabled"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    async def list_providers(self) -> list[dict[str, Any]]:
+        """List all configured provider gateways."""
+        conn = self._require_conn()
+        cursor = await conn.execute("SELECT * FROM providers ORDER BY created_at ASC")
+        return [
+            {
+                "provider_id": str(r["provider_id"]),
+                "name": str(r["name"]),
+                "adapter_type": str(r["adapter_type"]),
+                "endpoint": str(r["endpoint"]),
+                "auth_type": str(r["auth_type"]),
+                "auth_env_var": r["auth_env_var"],
+                "auth_header_name": r["auth_header_name"],
+                "default_privacy_levels": json.loads(r["default_privacy_levels_json"]),
+                "is_enabled": bool(r["is_enabled"]),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in await cursor.fetchall()
+        ]
+
+    async def delete_provider(self, provider_id: str) -> bool:
+        """Delete a provider gateway by id."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "DELETE FROM providers WHERE provider_id = ?",
+            (provider_id,),
+        )
+        await conn.commit()
+        return cursor.rowcount > 0
+
+    async def upsert_registered_model(
+        self,
+        *,
+        model_id: str,
+        provider_id: str | None,
+        enabled: bool,
+        config_dict: dict[str, Any],
+    ) -> None:
+        """Persist a ModelEntry JSON definition in SQLite."""
+        conn = self._require_conn()
+        now = utc_now_iso()
+        await conn.execute(
+            """
+            INSERT INTO registered_models (
+                model_id, provider_id, enabled, config_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(model_id) DO UPDATE SET
+                provider_id = excluded.provider_id,
+                enabled = excluded.enabled,
+                config_json = excluded.config_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                model_id,
+                provider_id,
+                1 if enabled else 0,
+                json.dumps(config_dict, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        await conn.commit()
+
+    async def list_registered_models(self) -> list[dict[str, Any]]:
+        """Load all dynamically registered models from SQLite."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "SELECT model_id, provider_id, enabled, config_json, created_at, updated_at "
+            "FROM registered_models ORDER BY created_at ASC"
+        )
+        return [
+            {
+                "model_id": str(r["model_id"]),
+                "provider_id": r["provider_id"],
+                "enabled": bool(r["enabled"]),
+                "config": json.loads(r["config_json"]),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in await cursor.fetchall()
+        ]
+
+    async def delete_registered_model(self, model_id: str) -> bool:
+        """Delete a model from SQLite."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "DELETE FROM registered_models WHERE model_id = ?",
+            (model_id,),
         )
         await conn.commit()
         return cursor.rowcount > 0

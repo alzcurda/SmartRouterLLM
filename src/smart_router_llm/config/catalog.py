@@ -1,0 +1,632 @@
+"""Dynamic SQLite-backed catalog for API Gateways (providers) and hot-reloaded models."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from typing import Any, Literal
+
+import httpx
+
+from smart_router_llm.providers.base import ProviderError, resolve_auth_headers
+from smart_router_llm.providers.registry import ProviderRegistry
+from smart_router_llm.schemas.config import (
+    AuthConfig,
+    CapabilitiesConfig,
+    CostConfig,
+    LimitsConfig,
+    ModelEntry,
+    ModelRegistryConfig,
+    PerformanceConfig,
+    PrivacyConfig,
+    QualityProfileConfig,
+)
+from smart_router_llm.schemas.openai import ChatCompletionRequest, ChatMessage
+from smart_router_llm.schemas.routing import (
+    CostType,
+    EstimateRange,
+    PrivacyLevel,
+    VerificationStatus,
+)
+from smart_router_llm.telemetry.store import TelemetryStore
+
+logger = logging.getLogger(__name__)
+
+AdapterType = Literal["ollama", "gemini", "openai", "openai_compatible", "anthropic"]
+
+_DEFAULT_ENDPOINTS: dict[str, str] = {
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
+}
+
+_DEFAULT_AUTH: dict[str, tuple[Literal["none", "bearer_env", "anthropic_key_env"], str | None]] = {
+    "ollama": ("none", None),
+    "gemini": ("bearer_env", "GEMINI_API_KEY"),
+    "openai": ("bearer_env", "OPENAI_API_KEY"),
+    "anthropic": ("anthropic_key_env", "ANTHROPIC_API_KEY"),
+}
+
+_SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+
+
+def slugify_id(raw: str) -> str:
+    """Create a clean model/provider identifier."""
+    cleaned = _SLUG_RE.sub("-", raw.strip().lower()).strip("-")
+    return cleaned[:100] or "item"
+
+
+def list_safe_env_credentials() -> list[dict[str, Any]]:
+    """List known and detected *_API_KEY env var names and whether they are set (never values)."""
+    known = [
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OLLAMA_BASE_URL",
+    ]
+    detected = sorted(
+        k
+        for k in os.environ
+        if (k.endswith("_API_KEY") or k.endswith("_TOKEN"))
+        and not k.startswith("SMART_ROUTER_")
+        and k not in known
+    )
+    all_names = known + detected
+    return [
+        {"env_var": name, "is_set": bool(os.environ.get(name, "").strip())} for name in all_names
+    ]
+
+
+class DynamicCatalogManager:
+    """Manages SQLite-backed API gateways and hot-reloads ModelRegistryConfig in memory."""
+
+    def __init__(
+        self,
+        *,
+        store: TelemetryStore,
+        registry: ModelRegistryConfig,
+        http_client: httpx.AsyncClient,
+    ) -> None:
+        self._store = store
+        self._registry = registry
+        self._http = http_client
+        self._model_provider_map: dict[str, str] = {}
+
+    async def initialize(self) -> None:
+        """Load DB catalog or seed from initial YAML registry if DB is empty."""
+        db_providers = await self._store.list_providers()
+        db_models = await self._store.list_registered_models()
+
+        if db_providers or db_models:
+            await self.reload_from_db()
+            return
+
+        if not self._registry.models:
+            return
+
+        # Seed initial YAML providers and models into SQLite on first run
+        provider_keys: dict[tuple[str, str, str | None], str] = {}
+        for model in self._registry.models:
+            key = (
+                model.provider,
+                model.resolved_endpoint,
+                model.resolved_auth.env_var,
+            )
+            pid = provider_keys.get(key)
+            if pid is None:
+                pid = (
+                    "ollama-local"
+                    if model.provider == "ollama"
+                    else slugify_id(f"{model.provider}-default")
+                )
+                if pid in provider_keys.values():
+                    pid = f"{pid}-{len(provider_keys) + 1}"
+                provider_keys[key] = pid
+                default_priv = (
+                    ["public", "private", "restricted"]
+                    if model.cost.type == CostType.FREE_LOCAL
+                    else ["public"]
+                )
+                await self._store.upsert_provider(
+                    provider_id=pid,
+                    name=(
+                        "Ollama Local"
+                        if model.provider == "ollama"
+                        else f"{model.provider.capitalize()} API"
+                    ),
+                    adapter_type=model.provider,
+                    endpoint=model.resolved_endpoint,
+                    auth_type=model.resolved_auth.type,
+                    auth_env_var=model.resolved_auth.env_var,
+                    auth_header_name=model.resolved_auth.header_name,
+                    default_privacy_levels=default_priv,
+                    is_enabled=True,
+                )
+
+            await self._store.upsert_registered_model(
+                model_id=model.id,
+                provider_id=pid,
+                enabled=model.enabled,
+                config_dict=model.model_dump(mode="json"),
+            )
+            self._model_provider_map[model.id] = pid
+
+        logger.info(
+            "Catálogo SQLite inicializado desde configuración base: %d gateway(s), %d modelo(s).",
+            len(provider_keys),
+            len(self._registry.models),
+        )
+
+    async def reload_from_db(self) -> None:
+        """Reload ModelRegistryConfig.models in place from SQLite (zero-downtime hot reload)."""
+        rows = await self._store.list_registered_models()
+        providers_by_id = {p["provider_id"]: p for p in await self._store.list_providers()}
+        loaded: list[ModelEntry] = []
+        new_map: dict[str, str] = {}
+
+        for row in rows:
+            cfg = dict(row["config"])
+            pid = row.get("provider_id")
+            if pid and pid in providers_by_id:
+                prov = providers_by_id[pid]
+                cfg["provider"] = prov["adapter_type"]
+                cfg["endpoint"] = prov["endpoint"]
+                cfg["auth"] = {
+                    "type": prov["auth_type"],
+                    "env_var": prov["auth_env_var"],
+                    "header_name": prov["auth_header_name"],
+                }
+                # If the whole provider gateway is disabled, disable its models cleanly
+                cfg["enabled"] = bool(row["enabled"]) and bool(prov["is_enabled"])
+                new_map[str(row["model_id"])] = str(pid)
+            else:
+                cfg["enabled"] = bool(row["enabled"])
+            loaded.append(ModelEntry.model_validate(cfg))
+
+        self._registry.models[:] = loaded
+        self._model_provider_map = new_map
+
+    def provider_id_for_model(self, model_id: str) -> str | None:
+        """Return associated provider_id for a registered model."""
+        return self._model_provider_map.get(model_id)
+
+    async def list_providers(self) -> list[dict[str, Any]]:
+        """Return all providers enriched with credential readiness and registered model count."""
+        providers = await self._store.list_providers()
+        models = await self._store.list_registered_models()
+        counts: dict[str, int] = {}
+        for m in models:
+            pid = m.get("provider_id")
+            if pid:
+                counts[str(pid)] = counts.get(str(pid), 0) + 1
+
+        enriched: list[dict[str, Any]] = []
+        for p in providers:
+            env_var = p.get("auth_env_var")
+            cred_ok = (
+                True
+                if p["auth_type"] == "none"
+                else bool(env_var and os.environ.get(str(env_var), "").strip())
+            )
+            enriched.append(
+                {
+                    **p,
+                    "credential_configured": cred_ok,
+                    "registered_models_count": counts.get(p["provider_id"], 0),
+                }
+            )
+        return enriched
+
+    async def upsert_provider(
+        self,
+        *,
+        provider_id: str | None,
+        name: str,
+        adapter_type: AdapterType,
+        endpoint: str | None = None,
+        auth_type: Literal["none", "bearer_env", "anthropic_key_env", "header_env"] | None = None,
+        auth_env_var: str | None = None,
+        auth_header_name: str | None = None,
+        default_privacy_levels: list[str] | None = None,
+        is_enabled: bool = True,
+    ) -> dict[str, Any]:
+        """Create or update an API gateway in SQLite and hot-reload dependent models."""
+        resolved_id = slugify_id(provider_id or name)
+        resolved_endpoint = (endpoint or "").strip()
+        if not resolved_endpoint:
+            if adapter_type == "ollama":
+                resolved_endpoint = os.environ.get("OLLAMA_BASE_URL", "http://ollama:11434")
+            elif adapter_type in _DEFAULT_ENDPOINTS:
+                resolved_endpoint = _DEFAULT_ENDPOINTS[adapter_type]
+            else:
+                raise ValueError(f"Se requiere `endpoint` para adapter_type='{adapter_type}'.")
+
+        default_auth_type, default_env = _DEFAULT_AUTH.get(adapter_type, ("none", None))
+        resolved_auth_type = auth_type or default_auth_type
+        resolved_env_var = auth_env_var if auth_env_var is not None else default_env
+        if resolved_auth_type == "none":
+            resolved_env_var = None
+        elif not resolved_env_var:
+            raise ValueError(f"Se requiere `auth_env_var` cuando auth_type='{resolved_auth_type}'.")
+
+        priv_levels = default_privacy_levels or (
+            ["public", "private", "restricted"] if adapter_type == "ollama" else ["public"]
+        )
+
+        saved = await self._store.upsert_provider(
+            provider_id=resolved_id,
+            name=name.strip(),
+            adapter_type=adapter_type,
+            endpoint=resolved_endpoint,
+            auth_type=resolved_auth_type,
+            auth_env_var=resolved_env_var,
+            auth_header_name=auth_header_name,
+            default_privacy_levels=priv_levels,
+            is_enabled=is_enabled,
+        )
+        await self.reload_from_db()
+        return saved
+
+    async def delete_provider(self, provider_id: str) -> bool:
+        """Delete a provider gateway and hot-reload."""
+        deleted = await self._store.delete_provider(provider_id)
+        if deleted:
+            await self.reload_from_db()
+        return deleted
+
+    async def discover_models(self, provider_id: str) -> dict[str, Any]:
+        """Query the live gateway for available models (Ollama /api/tags or OpenAI /models)."""
+        prov = await self._store.get_provider(provider_id)
+        if prov is None:
+            raise KeyError(f"Proveedor '{provider_id}' no encontrado.")
+
+        registered_by_provider_model: dict[str, str] = {}
+        for m in self._registry.models:
+            if self._model_provider_map.get(m.id) == provider_id or (
+                m.provider == prov["adapter_type"]
+                and m.resolved_endpoint.rstrip("/") == prov["endpoint"].rstrip("/")
+            ):
+                registered_by_provider_model[m.provider_model] = m.id
+
+        auth = AuthConfig(
+            type=prov["auth_type"],
+            env_var=prov["auth_env_var"],
+            header_name=prov["auth_header_name"],
+        )
+        headers = resolve_auth_headers(auth)
+        endpoint = prov["endpoint"].rstrip("/")
+        discovered: list[dict[str, Any]] = []
+
+        if prov["adapter_type"] == "ollama":
+            resp = await self._http.get(
+                f"{endpoint}/api/tags", headers=headers, timeout=httpx.Timeout(15.0)
+            )
+            resp.raise_for_status()
+            for item in resp.json().get("models") or []:
+                tag = str(item.get("name") or "")
+                details = item.get("details") or {}
+                size_bytes = int(item.get("size") or 0)
+                discovered.append(
+                    {
+                        "provider_model": tag,
+                        "suggested_id": slugify_id(f"ollama-{tag.replace(':', '-')}"),
+                        "size_mb": round(size_bytes / (1024 * 1024), 1),
+                        "family": details.get("family"),
+                        "parameter_size": details.get("parameter_size"),
+                        "quantization": details.get("quantization_level"),
+                        "already_registered": tag in registered_by_provider_model,
+                        "registered_model_id": registered_by_provider_model.get(tag),
+                    }
+                )
+        elif prov["adapter_type"] in {"gemini", "openai", "openai_compatible"}:
+            resp = await self._http.get(
+                f"{endpoint}/models", headers=headers, timeout=httpx.Timeout(20.0)
+            )
+            resp.raise_for_status()
+            raw_items = resp.json().get("data") or []
+            for item in raw_items:
+                raw_id = str(item.get("id") or "")
+                clean_id = raw_id.removeprefix("models/")
+                if not clean_id:
+                    continue
+                discovered.append(
+                    {
+                        "provider_model": clean_id,
+                        "suggested_id": slugify_id(clean_id),
+                        "owned_by": item.get("owned_by"),
+                        "already_registered": clean_id in registered_by_provider_model,
+                        "registered_model_id": registered_by_provider_model.get(clean_id),
+                    }
+                )
+            discovered.sort(key=lambda x: str(x["provider_model"]))
+        else:
+            return {
+                "provider_id": provider_id,
+                "adapter_type": prov["adapter_type"],
+                "supports_discovery": False,
+                "models": [],
+                "message": "Este adaptador requiere alta manual del nombre del modelo.",
+            }
+
+        return {
+            "provider_id": provider_id,
+            "adapter_type": prov["adapter_type"],
+            "supports_discovery": True,
+            "count": len(discovered),
+            "models": discovered,
+        }
+
+    async def pull_ollama_model(self, provider_id: str, model_tag: str) -> dict[str, Any]:
+        """Trigger Ollama /api/pull on an Ollama provider gateway."""
+        prov = await self._store.get_provider(provider_id)
+        if prov is None:
+            raise KeyError(f"Proveedor '{provider_id}' no encontrado.")
+        if prov["adapter_type"] != "ollama":
+            raise ValueError("`ollama/pull` solo aplica a proveedores de tipo 'ollama'.")
+
+        endpoint = prov["endpoint"].rstrip("/")
+        resp = await self._http.post(
+            f"{endpoint}/api/pull",
+            json={"name": model_tag.strip(), "stream": False},
+            timeout=httpx.Timeout(1200.0, connect=15.0),
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return {
+            "provider_id": provider_id,
+            "model_tag": model_tag.strip(),
+            "status": str(data.get("status") or "success"),
+        }
+
+    async def register_model(
+        self,
+        *,
+        provider_id: str,
+        provider_model: str,
+        model_id: str | None = None,
+        enabled: bool = True,
+        cost_type: CostType | None = None,
+        currency: str = "USD",
+        input_per_1m_tokens: float = 0.0,
+        output_per_1m_tokens: float = 0.0,
+        allowed_privacy_levels: list[PrivacyLevel] | None = None,
+        max_context_tokens: int | None = None,
+        quality_default: float | None = None,
+        timeout_s: float | None = None,
+    ) -> ModelEntry:
+        """Create and hot-reload a new ModelEntry linked to a SQLite provider gateway."""
+        prov = await self._store.get_provider(provider_id)
+        if prov is None:
+            raise KeyError(f"Proveedor '{provider_id}' no encontrado.")
+
+        is_local = prov["adapter_type"] == "ollama"
+        resolved_id = slugify_id(model_id or f"{prov['adapter_type']}-{provider_model}")
+        resolved_cost_type = cost_type or (CostType.FREE_LOCAL if is_local else CostType.PER_TOKEN)
+        resolved_priv = allowed_privacy_levels or [
+            PrivacyLevel(p) for p in prov["default_privacy_levels"]
+        ]
+
+        cost_status = (
+            VerificationStatus.VERIFIED
+            if resolved_cost_type == CostType.FREE_LOCAL
+            else (
+                VerificationStatus.VERIFIED
+                if (input_per_1m_tokens > 0 or output_per_1m_tokens > 0)
+                else VerificationStatus.UNVERIFIED
+            )
+        )
+
+        entry = ModelEntry(
+            id=resolved_id,
+            enabled=enabled,
+            provider=prov["adapter_type"],
+            provider_model=provider_model.strip(),
+            model_name_status=VerificationStatus.VERIFIED,
+            endpoint=prov["endpoint"],
+            auth=AuthConfig(
+                type=prov["auth_type"],
+                env_var=prov["auth_env_var"],
+                header_name=prov["auth_header_name"],
+            ),
+            cost=CostConfig(
+                type=resolved_cost_type,
+                currency="EUR" if is_local else currency.upper(),
+                input_per_1m_tokens=0.0 if is_local else input_per_1m_tokens,
+                output_per_1m_tokens=0.0 if is_local else output_per_1m_tokens,
+                verification_status=cost_status,
+            ),
+            privacy=PrivacyConfig(allowed_levels=resolved_priv),
+            capabilities=CapabilitiesConfig(
+                max_context_tokens=max_context_tokens or (32768 if is_local else 128000),
+                max_output_tokens=4096 if is_local else 8192,
+                json_mode=True,
+                strict_json_schema=True,
+                tool_calling=True,
+                streaming=True,
+                vision=not is_local,
+                strong_languages=["es", "en"],
+                verification_status=VerificationStatus.UNVERIFIED,
+            ),
+            performance=(
+                PerformanceConfig(
+                    prefill_tokens_per_s=EstimateRange(min=5.0, expected=12.0, max=25.0),
+                    decode_tokens_per_s=EstimateRange(min=2.0, expected=5.0, max=10.0),
+                    base_latency_s=EstimateRange(min=0.2, expected=0.5, max=1.5),
+                    cold_load_s=EstimateRange(min=3.0, expected=10.0, max=25.0),
+                    verification_status=VerificationStatus.UNVERIFIED,
+                )
+                if is_local
+                else PerformanceConfig(
+                    prefill_tokens_per_s=EstimateRange(min=1500.0, expected=4000.0, max=10000.0),
+                    decode_tokens_per_s=EstimateRange(min=50.0, expected=100.0, max=200.0),
+                    base_latency_s=EstimateRange(min=0.3, expected=1.0, max=2.5),
+                    cold_load_s=EstimateRange(min=0.0, expected=0.0, max=0.0),
+                    verification_status=VerificationStatus.UNVERIFIED,
+                )
+            ),
+            quality_profile=QualityProfileConfig(
+                default=quality_default
+                if quality_default is not None
+                else (0.62 if is_local else 0.85),
+                verification_status=VerificationStatus.MANUAL,
+            ),
+            limits=LimitsConfig(
+                max_concurrency=1 if is_local else 5,
+                timeout_s=timeout_s or (1800.0 if is_local else 60.0),
+            ),
+        )
+
+        await self._store.upsert_registered_model(
+            model_id=entry.id,
+            provider_id=provider_id,
+            enabled=entry.enabled,
+            config_dict=entry.model_dump(mode="json"),
+        )
+        await self.reload_from_db()
+        return entry
+
+    async def update_model(
+        self,
+        model_id: str,
+        *,
+        enabled: bool | None = None,
+        input_per_1m_tokens: float | None = None,
+        output_per_1m_tokens: float | None = None,
+        currency: str | None = None,
+        quality_default: float | None = None,
+        timeout_s: float | None = None,
+        allowed_privacy_levels: list[PrivacyLevel] | None = None,
+    ) -> ModelEntry:
+        """Update mutable fields of a registered model and hot-reload."""
+        existing = self._registry.get_model(model_id)
+        if existing is None:
+            raise KeyError(f"Modelo '{model_id}' no encontrado.")
+
+        updated = existing.model_copy(deep=True)
+        if enabled is not None:
+            updated.enabled = enabled
+        if input_per_1m_tokens is not None:
+            updated.cost.input_per_1m_tokens = input_per_1m_tokens
+            updated.cost.verification_status = VerificationStatus.VERIFIED
+        if output_per_1m_tokens is not None:
+            updated.cost.output_per_1m_tokens = output_per_1m_tokens
+            updated.cost.verification_status = VerificationStatus.VERIFIED
+        if currency is not None:
+            updated.cost.currency = currency.upper()
+        if quality_default is not None:
+            updated.quality_profile.default = quality_default
+        if timeout_s is not None:
+            updated.limits.timeout_s = timeout_s
+        if allowed_privacy_levels is not None:
+            updated.privacy.allowed_levels = allowed_privacy_levels
+
+        await self._store.upsert_registered_model(
+            model_id=updated.id,
+            provider_id=self._model_provider_map.get(model_id),
+            enabled=updated.enabled,
+            config_dict=updated.model_dump(mode="json"),
+        )
+        await self.reload_from_db()
+        return updated
+
+    async def delete_model(self, model_id: str) -> bool:
+        """Remove a model from SQLite and hot-reload."""
+        deleted = await self._store.delete_registered_model(model_id)
+        if deleted:
+            await self.reload_from_db()
+        return deleted
+
+    async def probe_model(
+        self,
+        model_id: str,
+        providers_registry: ProviderRegistry,
+    ) -> dict[str, Any]:
+        """Run a lightweight live probe to verify connectivity and measure real speed."""
+        model = self._registry.get_model(model_id)
+        if model is None:
+            raise KeyError(f"Modelo '{model_id}' no encontrado.")
+
+        adapter = providers_registry.get(model.provider)
+        probe_req = ChatCompletionRequest(
+            model=model.id,
+            messages=[
+                ChatMessage(
+                    role="user",
+                    content='Responde únicamente con JSON válido: {"status": "ok"}',
+                )
+            ],
+            max_tokens=32,
+        )
+        try:
+            res = await adapter.complete(model, probe_req)
+        except ProviderError as exc:
+            return {
+                "model_id": model_id,
+                "ok": False,
+                "error": str(exc),
+                "http_status": exc.http_status,
+            }
+
+        measured_prefill: float | None = None
+        measured_decode: float | None = None
+        measured_cold_s: float | None = None
+
+        updated = model.model_copy(deep=True)
+        perf_updated = False
+        if res.input_tokens >= 5 and res.prefill_ms and res.prefill_ms > 0:
+            measured_prefill = round(res.input_tokens / (res.prefill_ms / 1000.0), 2)
+            updated.performance.prefill_tokens_per_s = EstimateRange(
+                min=round(max(0.5, measured_prefill * 0.7), 2),
+                expected=measured_prefill,
+                max=round(measured_prefill * 1.3, 2),
+            )
+            perf_updated = True
+        if res.output_tokens >= 3 and res.decode_ms and res.decode_ms > 0:
+            measured_decode = round(res.output_tokens / (res.decode_ms / 1000.0), 2)
+            updated.performance.decode_tokens_per_s = EstimateRange(
+                min=round(max(0.5, measured_decode * 0.7), 2),
+                expected=measured_decode,
+                max=round(measured_decode * 1.3, 2),
+            )
+            perf_updated = True
+        if res.load_ms is not None and res.load_ms >= 500:
+            measured_cold_s = round(res.load_ms / 1000.0, 2)
+            updated.performance.cold_load_s = EstimateRange(
+                min=round(max(0.1, measured_cold_s * 0.75), 2),
+                expected=measured_cold_s,
+                max=round(measured_cold_s * 1.35),
+            )
+            perf_updated = True
+        elif res.total_ms > 0 and not perf_updated:
+            # For cloud models without separate prefill/decode timings, calibrate base latency
+            lat_s = round(res.total_ms / 1000.0, 2)
+            updated.performance.base_latency_s = EstimateRange(
+                min=round(max(0.1, lat_s * 0.6), 2),
+                expected=lat_s,
+                max=round(lat_s * 1.8, 2),
+            )
+            perf_updated = True
+
+        if perf_updated:
+            updated.performance.verification_status = VerificationStatus.MEASURED
+            await self._store.upsert_registered_model(
+                model_id=updated.id,
+                provider_id=self._model_provider_map.get(model_id),
+                enabled=updated.enabled,
+                config_dict=updated.model_dump(mode="json"),
+            )
+            await self.reload_from_db()
+
+        return {
+            "model_id": model_id,
+            "ok": True,
+            "reply_preview": (res.content or "").strip()[:120],
+            "total_ms": res.total_ms,
+            "input_tokens": res.input_tokens,
+            "output_tokens": res.output_tokens,
+            "measured_prefill_tps": measured_prefill,
+            "measured_decode_tps": measured_decode,
+            "measured_cold_load_s": measured_cold_s,
+            "performance_calibrated": perf_updated,
+        }

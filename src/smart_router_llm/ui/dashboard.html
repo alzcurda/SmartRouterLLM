@@ -242,8 +242,91 @@
 
     <section id="tab-models" class="hidden">
       <div class="card">
+        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+          <div>
+            <h3 style="margin:0;">1. API Gateways (Proveedores en SQLite)</h3>
+            <p class="kpi-label" style="margin:4px 0 0;">Da de alta un gateway local (Ollama) o remoto (Gemini, OpenAI, etc.) referenciando su variable de entorno en <code>.env</code>; las claves nunca se guardan en SQLite.</p>
+          </div>
+          <button id="toggleNewProviderBtn" class="primary small">+ Nuevo API Gateway</button>
+        </div>
+        <div id="newProviderForm" class="hidden" style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 14px;">
+          <div class="grid" style="margin-bottom: 10px;">
+            <div>
+              <label class="kpi-label">Nombre del Gateway</label>
+              <input id="provName" placeholder="p. ej. Ollama NAS / Gemini Principal" />
+            </div>
+            <div>
+              <label class="kpi-label">Tipo de adaptador</label>
+              <select id="provAdapter">
+                <option value="ollama">ollama (local, privado)</option>
+                <option value="gemini">gemini (endpoint oficial automático)</option>
+                <option value="openai">openai (endpoint oficial automático)</option>
+                <option value="openai_compatible">openai_compatible (URL custom)</option>
+                <option value="anthropic">anthropic</option>
+              </select>
+            </div>
+            <div>
+              <label class="kpi-label">Endpoint (opcional para ollama/gemini/openai)</label>
+              <input id="provEndpoint" placeholder="Automático según adaptador" />
+            </div>
+            <div>
+              <label class="kpi-label">Variable de credencial (.env)</label>
+              <input id="provEnvVar" list="envCredList" placeholder="Sin clave en ollama / p. ej. GEMINI_API_KEY" />
+              <datalist id="envCredList"></datalist>
+            </div>
+          </div>
+          <div class="row" style="justify-content: space-between;">
+            <span id="envCredHint" class="kpi-label"></span>
+            <div class="row">
+              <button id="cancelProviderBtn" class="small">Cancelar</button>
+              <button id="saveProviderBtn" class="primary small">Guardar API Gateway</button>
+            </div>
+          </div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>Gateway</th><th>Adaptador</th><th>Endpoint</th><th>Credencial</th><th>Privacidad</th><th>Modelos</th><th>Acciones</th></tr>
+            </thead>
+            <tbody id="providersBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="discoverCard" class="card hidden">
+        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+          <div>
+            <h3 id="discoverTitle" style="margin:0;">Modelos disponibles en el Gateway</h3>
+            <div id="discoverSubtitle" class="kpi-label"></div>
+          </div>
+          <button class="small" onclick="document.getElementById('discoverCard').classList.add('hidden')">Cerrar</button>
+        </div>
+        <div id="ollamaPullBar" class="hidden row" style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px;">
+          <input id="ollamaPullInput" placeholder="Tag de Ollama a descargar (p. ej. qwen3:4b, gemma3:4b, qwen3:8b)" style="max-width: 360px;" />
+          <button id="ollamaPullBtn" class="primary small">Descargar (ollama pull)</button>
+          <span class="kpi-label">Sugerencias N150:
+            <a href="#" style="color:var(--accent);" onclick="document.getElementById('ollamaPullInput').value='qwen3:4b';return false;">qwen3:4b</a> ·
+            <a href="#" style="color:var(--accent);" onclick="document.getElementById('ollamaPullInput').value='gemma3:4b';return false;">gemma3:4b</a> ·
+            <a href="#" style="color:var(--accent);" onclick="document.getElementById('ollamaPullInput').value='qwen3:8b';return false;">qwen3:8b</a>
+          </span>
+        </div>
+        <div class="row" style="margin-bottom: 10px;">
+          <input id="discoverFilter" placeholder="Filtrar modelos por nombre (p. ej. flash, 3.8, qwen)..." style="max-width: 340px;" />
+          <span id="discoverStatusMsg" class="kpi-label"></span>
+        </div>
+        <div style="overflow-x:auto; max-height: 360px; overflow-y: auto;">
+          <table>
+            <thead>
+              <tr><th>Modelo en Gateway</th><th>Detalle</th><th>Estado</th><th>Acción</th></tr>
+            </thead>
+            <tbody id="discoverBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
         <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
-          <h3 style="margin:0;">Catálogo de modelos</h3>
+          <h3 style="margin:0;">2. Modelos registrados en Smart Router LLM (recarga en caliente)</h3>
           <div class="row">
             <button id="calibrateBtn" class="primary small">Calibrar desde SQLite</button>
             <button id="trainBtn" class="small">Entrenar LearnedScorer</button>
@@ -253,14 +336,14 @@
         <div style="overflow-x:auto;">
           <table>
             <thead>
-              <tr><th>ID</th><th>Proveedor / Modelo</th><th>Coste</th><th>Privacidad</th><th>Prefill / Decode</th><th>Calidad</th><th>Estado</th></tr>
+              <tr><th>ID</th><th>Gateway / Modelo</th><th>Coste</th><th>Privacidad</th><th>Prefill / Decode</th><th>Calidad</th><th>Estado</th><th>Acciones</th></tr>
             </thead>
             <tbody id="modelsBody"></tbody>
           </table>
         </div>
       </div>
       <div class="card">
-        <h3>Shadow Mode y Cola en vivo</h3>
+        <h3>3. Shadow Mode y Cola en vivo</h3>
         <div class="grid">
           <div><div class="kpi-label">Shadow Mode</div><pre id="shadowPre"></pre></div>
           <div><div class="kpi-label">Cola (ModelAwareScheduler)</div><pre id="queuePre"></pre></div>
@@ -452,12 +535,44 @@
       alert(`Etiqueta '${verdict}' guardada para ${id.slice(0, 8)}...`);
     };
 
+    let currentDiscoverProviderId = null;
+    let currentDiscoverItems = [];
+
     async function loadModelsAndLearning() {
-      const [mData, sData, qData] = await Promise.all([
+      const [pData, mData, sData, qData] = await Promise.all([
+        apiFetch('/v1/router/providers').then(r => r.json()),
         apiFetch('/v1/router/models/detail').then(r => r.json()),
         apiFetch('/v1/router/shadow/summary').then(r => r.json()),
         apiFetch('/v1/router/queue').then(r => r.json()),
       ]);
+
+      // Populate env credential hints (names + SET status only, never values)
+      const creds = pData.env_credentials || [];
+      document.getElementById('envCredList').innerHTML = creds
+        .map(c => `<option value="${esc(c.env_var)}">${esc(c.env_var)} (${c.is_set ? 'SET' : 'NO CONFIGURADA'})</option>`)
+        .join('');
+      const setNames = creds.filter(c => c.is_set).map(c => c.env_var);
+      document.getElementById('envCredHint').textContent =
+        setNames.length ? `Variables listas en .env: ${setNames.join(', ')}` : 'Ninguna *_API_KEY detectada en .env';
+
+      document.getElementById('providersBody').innerHTML = (pData.providers || []).map(p => `
+        <tr>
+          <td><strong>${esc(p.name)}</strong><div class="kpi-label"><code>${esc(p.provider_id)}</code></div></td>
+          <td><span class="badge muted">${esc(p.adapter_type)}</span></td>
+          <td><code>${esc(p.endpoint)}</code></td>
+          <td>${p.auth_type === 'none'
+            ? '<span class="badge ok">Sin clave (local)</span>'
+            : `<code>${esc(p.auth_env_var || '-')}</code> ` + (p.credential_configured ? '<span class="badge ok">SET</span>' : '<span class="badge err">FALTA</span>')
+          }</td>
+          <td>${esc((p.default_privacy_levels || []).join(', '))}</td>
+          <td>${p.registered_models_count}</td>
+          <td class="row">
+            <button class="primary small" onclick="discoverProvider('${esc(p.provider_id)}','${esc(p.name)}','${esc(p.adapter_type)}')">Descubrir modelos</button>
+            <button class="danger small" onclick="deleteProvider('${esc(p.provider_id)}')">Borrar</button>
+          </td>
+        </tr>
+      `).join('') || '<tr><td colspan="7" class="kpi-label">Aún no hay API Gateways registrados. Pulsa "+ Nuevo API Gateway" para empezar.</td></tr>';
+
       document.getElementById('modelsBody').innerHTML = (mData.models || []).map(m => `
         <tr>
           <td><strong>${esc(m.id)}</strong> ${m.enabled ? '<span class="badge ok">ON</span>' : '<span class="badge muted">OFF</span>'}</td>
@@ -467,11 +582,125 @@
           <td>${m.prefill_expected_tps} / ${m.decode_expected_tps} tok/s <span class="badge ${m.perf_status === 'measured' ? 'ok' : 'warn'}">${esc(m.perf_status)}</span></td>
           <td>${m.quality_default} <span class="badge ${m.quality_status === 'calibrated' ? 'ok' : 'muted'}">${esc(m.quality_status)}</span></td>
           <td>${m.has_unverified_data ? '<span class="badge warn">unverified</span>' : '<span class="badge ok">verified</span>'}</td>
+          <td class="row">
+            <button class="small" onclick="toggleModel('${esc(m.id)}', ${m.enabled ? 'false' : 'true'})">${m.enabled ? 'Desactivar' : 'Activar'}</button>
+            <button class="small" onclick="probeModel('${esc(m.id)}')">Probar</button>
+            <button class="danger small" onclick="deleteModel('${esc(m.id)}')">Borrar</button>
+          </td>
         </tr>
-      `).join('');
+      `).join('') || '<tr><td colspan="8" class="kpi-label">Sin modelos registrados. Descubre modelos desde un API Gateway arriba.</td></tr>';
+
       document.getElementById('shadowPre').textContent = JSON.stringify(sData, null, 2);
       document.getElementById('queuePre').textContent = JSON.stringify(qData, null, 2);
     }
+
+    function renderDiscoveredTable() {
+      const q = (document.getElementById('discoverFilter').value || '').trim().toLowerCase();
+      const filtered = currentDiscoverItems.filter(it =>
+        !q || String(it.provider_model || '').toLowerCase().includes(q)
+      );
+      document.getElementById('discoverBody').innerHTML = filtered.map(it => {
+        const detail = it.size_mb
+          ? `${it.size_mb} MB · ${it.parameter_size || ''} · ${it.quantization || ''}`
+          : (it.owned_by || '-');
+        return `<tr>
+          <td><code>${esc(it.provider_model)}</code></td>
+          <td class="kpi-label">${esc(detail)}</td>
+          <td>${it.already_registered ? `<span class="badge ok">Registrado (${esc(it.registered_model_id)})</span>` : '<span class="badge muted">Disponible</span>'}</td>
+          <td>${it.already_registered
+            ? '-'
+            : `<button class="primary small" onclick="registerDiscoveredModel('${esc(it.provider_model)}','${esc(it.suggested_id)}')">Registrar</button>`
+          }</td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="4" class="kpi-label">Ningún modelo coincide con el filtro.</td></tr>';
+    }
+
+    window.discoverProvider = async function(pid, name, adapterType) {
+      currentDiscoverProviderId = pid;
+      document.getElementById('discoverCard').classList.remove('hidden');
+      document.getElementById('discoverTitle').textContent = `Modelos disponibles en ${name} (${pid})`;
+      document.getElementById('discoverSubtitle').textContent = 'Consultando gateway en vivo...';
+      document.getElementById('discoverStatusMsg').textContent = '';
+      document.getElementById('ollamaPullBar').classList.toggle('hidden', adapterType !== 'ollama');
+      document.getElementById('discoverBody').innerHTML = '<tr><td colspan="4" class="kpi-label">Cargando...</td></tr>';
+
+      const resp = await apiFetch(`/v1/router/providers/${encodeURIComponent(pid)}/discover`);
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById('discoverSubtitle').textContent = `Error: ${data.detail || resp.status}`;
+        document.getElementById('discoverBody').innerHTML = '';
+        return;
+      }
+      currentDiscoverItems = data.models || [];
+      document.getElementById('discoverSubtitle').textContent =
+        `${currentDiscoverItems.length} modelo(s) detectado(s) en ${adapterType}.`;
+      renderDiscoveredTable();
+    };
+
+    window.registerDiscoveredModel = async function(providerModel, suggestedId) {
+      if (!currentDiscoverProviderId) return;
+      document.getElementById('discoverStatusMsg').textContent = `Registrando ${providerModel}...`;
+      const resp = await apiFetch('/v1/router/models', {
+        method: 'POST',
+        body: JSON.stringify({
+          provider_id: currentDiscoverProviderId,
+          provider_model: providerModel,
+          model_id: suggestedId,
+          enabled: true,
+        })
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById('discoverStatusMsg').textContent = `Error: ${data.detail || resp.status}`;
+        return;
+      }
+      document.getElementById('discoverStatusMsg').textContent = `Modelo '${data.id}' registrado y activo en caliente.`;
+      await loadAll();
+      // Refresh discovery badges
+      const curProv = (await apiFetch('/v1/router/providers').then(r => r.json())).providers
+        .find(p => p.provider_id === currentDiscoverProviderId);
+      if (curProv) await window.discoverProvider(curProv.provider_id, curProv.name, curProv.adapter_type);
+    };
+
+    window.toggleModel = async function(modelId, nextEnabled) {
+      await apiFetch(`/v1/router/models/${encodeURIComponent(modelId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: nextEnabled })
+      });
+      document.getElementById('learningActionMsg').textContent = `Modelo '${modelId}' ${nextEnabled ? 'activado' : 'desactivado'} en caliente.`;
+      await loadAll();
+    };
+
+    window.probeModel = async function(modelId) {
+      document.getElementById('learningActionMsg').textContent = `Probando '${modelId}' en vivo (en Ollama puede tardar unos segundos si carga en frío)...`;
+      const resp = await apiFetch(`/v1/router/models/${encodeURIComponent(modelId)}/probe`, { method: 'POST' });
+      const data = await resp.json();
+      if (data.ok) {
+        const extra = data.measured_prefill_tps
+          ? ` · prefill=${data.measured_prefill_tps} tok/s, decode=${data.measured_decode_tps} tok/s`
+          : '';
+        document.getElementById('learningActionMsg').textContent =
+          `OK '${modelId}' en ${data.total_ms} ms${extra} · respuesta: "${data.reply_preview}"`;
+      } else {
+        document.getElementById('learningActionMsg').textContent =
+          `Fallo probando '${modelId}': ${data.error || data.detail || 'error desconocido'}`;
+      }
+      await loadModelsAndLearning();
+    };
+
+    window.deleteModel = async function(modelId) {
+      if (!confirm(`¿Eliminar el modelo '${modelId}' del registro SQLite?`)) return;
+      await apiFetch(`/v1/router/models/${encodeURIComponent(modelId)}`, { method: 'DELETE' });
+      document.getElementById('learningActionMsg').textContent = `Modelo '${modelId}' eliminado.`;
+      await loadAll();
+    };
+
+    window.deleteProvider = async function(providerId) {
+      if (!confirm(`¿Eliminar el API Gateway '${providerId}'?`)) return;
+      await apiFetch(`/v1/router/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
+      document.getElementById('discoverCard').classList.add('hidden');
+      await loadAll();
+    };
 
     async function loadKeys() {
       const resp = await apiFetch('/v1/router/keys');
@@ -525,6 +754,60 @@
       else sessionStorage.setItem(KEY_STORAGE, val);
       document.getElementById('authModal').classList.add('hidden');
       await loadAll();
+    });
+
+    document.getElementById('discoverFilter').addEventListener('input', renderDiscoveredTable);
+
+    document.getElementById('toggleNewProviderBtn').addEventListener('click', () => {
+      document.getElementById('newProviderForm').classList.toggle('hidden');
+    });
+    document.getElementById('cancelProviderBtn').addEventListener('click', () => {
+      document.getElementById('newProviderForm').classList.add('hidden');
+    });
+    document.getElementById('saveProviderBtn').addEventListener('click', async () => {
+      const name = document.getElementById('provName').value.trim();
+      const adapter_type = document.getElementById('provAdapter').value;
+      const endpoint = document.getElementById('provEndpoint').value.trim() || null;
+      const auth_env_var = document.getElementById('provEnvVar').value.trim() || null;
+      if (!name) { alert('Indica un nombre para el API Gateway.'); return; }
+      const body = { name, adapter_type, endpoint };
+      if (auth_env_var) {
+        body.auth_type = adapter_type === 'anthropic' ? 'anthropic_key_env' : 'bearer_env';
+        body.auth_env_var = auth_env_var;
+      }
+      const resp = await apiFetch('/v1/router/providers', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) { alert('Error: ' + (data.detail || resp.status)); return; }
+      document.getElementById('newProviderForm').classList.add('hidden');
+      document.getElementById('provName').value = '';
+      document.getElementById('provEndpoint').value = '';
+      document.getElementById('provEnvVar').value = '';
+      document.getElementById('learningActionMsg').textContent = `Gateway '${data.name}' guardado.`;
+      await loadAll();
+    });
+
+    document.getElementById('ollamaPullBtn').addEventListener('click', async () => {
+      const tag = document.getElementById('ollamaPullInput').value.trim();
+      if (!tag || !currentDiscoverProviderId) return;
+      document.getElementById('discoverStatusMsg').textContent =
+        `Descargando '${tag}' en Ollama (puede tardar 1–3 min según tamaño)...`;
+      const resp = await apiFetch(
+        `/v1/router/providers/${encodeURIComponent(currentDiscoverProviderId)}/ollama/pull`,
+        { method: 'POST', body: JSON.stringify({ model_tag: tag }) }
+      );
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById('discoverStatusMsg').textContent = `Error: ${data.detail || resp.status}`;
+        return;
+      }
+      document.getElementById('ollamaPullInput').value = '';
+      document.getElementById('discoverStatusMsg').textContent = `Descarga completada: ${tag}. Actualizando lista...`;
+      const curProv = (await apiFetch('/v1/router/providers').then(r => r.json())).providers
+        .find(p => p.provider_id === currentDiscoverProviderId);
+      if (curProv) await window.discoverProvider(curProv.provider_id, curProv.name, curProv.adapter_type);
     });
 
     document.getElementById('calibrateBtn').addEventListener('click', async () => {
