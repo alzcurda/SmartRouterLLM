@@ -134,6 +134,8 @@ CREATE TABLE IF NOT EXISTS providers (
     auth_type TEXT NOT NULL DEFAULT 'none',
     auth_env_var TEXT,
     auth_header_name TEXT,
+    auth_secret_enc TEXT,
+    auth_secret_prefix TEXT,
     default_privacy_levels_json TEXT NOT NULL,
     is_enabled INTEGER NOT NULL DEFAULT 1,
     available_models_count INTEGER,
@@ -262,9 +264,11 @@ class TelemetryStore:
                 "ALTER TABLE providers ADD COLUMN available_models_count INTEGER"
             )
         if "last_discovered_at" not in existing_cols:
-            await self._conn.execute(
-                "ALTER TABLE providers ADD COLUMN last_discovered_at TEXT"
-            )
+            await self._conn.execute("ALTER TABLE providers ADD COLUMN last_discovered_at TEXT")
+        if "auth_secret_enc" not in existing_cols:
+            await self._conn.execute("ALTER TABLE providers ADD COLUMN auth_secret_enc TEXT")
+        if "auth_secret_prefix" not in existing_cols:
+            await self._conn.execute("ALTER TABLE providers ADD COLUMN auth_secret_prefix TEXT")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -1046,6 +1050,8 @@ class TelemetryStore:
         auth_header_name: str | None,
         default_privacy_levels: list[str],
         is_enabled: bool = True,
+        auth_secret_enc: str | None = None,
+        auth_secret_prefix: str | None = None,
     ) -> dict[str, Any]:
         """Insert or update an API gateway / provider definition in SQLite."""
         conn = self._require_conn()
@@ -1055,9 +1061,9 @@ class TelemetryStore:
             """
             INSERT INTO providers (
                 provider_id, name, adapter_type, endpoint, auth_type,
-                auth_env_var, auth_header_name, default_privacy_levels_json,
-                is_enabled, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                auth_env_var, auth_header_name, auth_secret_enc, auth_secret_prefix,
+                default_privacy_levels_json, is_enabled, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(provider_id) DO UPDATE SET
                 name = excluded.name,
                 adapter_type = excluded.adapter_type,
@@ -1065,6 +1071,8 @@ class TelemetryStore:
                 auth_type = excluded.auth_type,
                 auth_env_var = excluded.auth_env_var,
                 auth_header_name = excluded.auth_header_name,
+                auth_secret_enc = excluded.auth_secret_enc,
+                auth_secret_prefix = excluded.auth_secret_prefix,
                 default_privacy_levels_json = excluded.default_privacy_levels_json,
                 is_enabled = excluded.is_enabled,
                 updated_at = excluded.updated_at
@@ -1077,6 +1085,8 @@ class TelemetryStore:
                 auth_type,
                 auth_env_var,
                 auth_header_name,
+                auth_secret_enc,
+                auth_secret_prefix,
                 privacy_json,
                 1 if is_enabled else 0,
                 now,
@@ -1089,7 +1099,7 @@ class TelemetryStore:
         return saved
 
     async def get_provider(self, provider_id: str) -> dict[str, Any] | None:
-        """Fetch a single provider gateway by id."""
+        """Fetch a single provider gateway by id (includes ciphertext for internal backend use)."""
         conn = self._require_conn()
         cursor = await conn.execute(
             "SELECT * FROM providers WHERE provider_id = ?",
@@ -1106,6 +1116,9 @@ class TelemetryStore:
             "auth_type": str(row["auth_type"]),
             "auth_env_var": row["auth_env_var"],
             "auth_header_name": row["auth_header_name"],
+            "auth_secret_enc": row["auth_secret_enc"],
+            "auth_secret_prefix": row["auth_secret_prefix"],
+            "has_encrypted_secret": bool(row["auth_secret_enc"]),
             "default_privacy_levels": json.loads(row["default_privacy_levels_json"]),
             "is_enabled": bool(row["is_enabled"]),
             "available_models_count": (
@@ -1118,12 +1131,13 @@ class TelemetryStore:
             "updated_at": row["updated_at"],
         }
 
-    async def list_providers(self) -> list[dict[str, Any]]:
-        """List all configured provider gateways."""
+    async def list_providers(self, *, include_ciphertext: bool = False) -> list[dict[str, Any]]:
+        """List configured provider gateways (omits ciphertext unless explicitly requested)."""
         conn = self._require_conn()
         cursor = await conn.execute("SELECT * FROM providers ORDER BY created_at ASC")
-        return [
-            {
+        items: list[dict[str, Any]] = []
+        for r in await cursor.fetchall():
+            entry: dict[str, Any] = {
                 "provider_id": str(r["provider_id"]),
                 "name": str(r["name"]),
                 "adapter_type": str(r["adapter_type"]),
@@ -1131,6 +1145,8 @@ class TelemetryStore:
                 "auth_type": str(r["auth_type"]),
                 "auth_env_var": r["auth_env_var"],
                 "auth_header_name": r["auth_header_name"],
+                "auth_secret_prefix": r["auth_secret_prefix"],
+                "has_encrypted_secret": bool(r["auth_secret_enc"]),
                 "default_privacy_levels": json.loads(r["default_privacy_levels_json"]),
                 "is_enabled": bool(r["is_enabled"]),
                 "available_models_count": (
@@ -1142,8 +1158,10 @@ class TelemetryStore:
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
-            for r in await cursor.fetchall()
-        ]
+            if include_ciphertext:
+                entry["auth_secret_enc"] = r["auth_secret_enc"]
+            items.append(entry)
+        return items
 
     async def update_provider_discovery_count(self, provider_id: str, count: int) -> None:
         """Persist last discovered available model count for a provider gateway."""

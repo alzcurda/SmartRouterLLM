@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 import httpx
 
+from smart_router_llm.config.secrets import encrypt_secret, mask_secret_prefix
 from smart_router_llm.providers.base import ProviderError, resolve_auth_headers
 from smart_router_llm.providers.registry import ProviderRegistry
 from smart_router_llm.schemas.config import (
@@ -171,7 +172,9 @@ class DynamicCatalogManager:
     async def reload_from_db(self) -> None:
         """Reload ModelRegistryConfig.models in place from SQLite (zero-downtime hot reload)."""
         rows = await self._store.list_registered_models()
-        providers_by_id = {p["provider_id"]: p for p in await self._store.list_providers()}
+        providers_by_id = {
+            p["provider_id"]: p for p in await self._store.list_providers(include_ciphertext=True)
+        }
         loaded: list[ModelEntry] = []
         new_map: dict[str, str] = {}
         self._provider_names = {pid: str(p["name"]) for pid, p in providers_by_id.items()}
@@ -187,6 +190,7 @@ class DynamicCatalogManager:
                     "type": prov["auth_type"],
                     "env_var": prov["auth_env_var"],
                     "header_name": prov["auth_header_name"],
+                    "secret_enc": prov.get("auth_secret_enc"),
                 }
                 # If the whole provider gateway is disabled, disable its models cleanly
                 cfg["enabled"] = bool(row["enabled"]) and bool(prov["is_enabled"])
@@ -219,6 +223,7 @@ class DynamicCatalogManager:
                 and p["adapter_type"] in {"ollama", "gemini", "openai", "openai_compatible"}
             ]
             if missing:
+
                 async def _try_discover(pid: str) -> None:
                     try:
                         await asyncio.wait_for(self.discover_models(pid), timeout=6.0)
@@ -238,11 +243,12 @@ class DynamicCatalogManager:
         enriched: list[dict[str, Any]] = []
         for p in providers:
             env_var = p.get("auth_env_var")
-            cred_ok = (
-                True
-                if p["auth_type"] == "none"
-                else bool(env_var and os.environ.get(str(env_var), "").strip())
-            )
+            if p["auth_type"] == "none":
+                cred_ok = True
+            elif str(p["auth_type"]).endswith("_encrypted"):
+                cred_ok = bool(p.get("has_encrypted_secret"))
+            else:
+                cred_ok = bool(env_var and os.environ.get(str(env_var), "").strip())
             enriched.append(
                 {
                     **p,
@@ -259,13 +265,23 @@ class DynamicCatalogManager:
         name: str,
         adapter_type: AdapterType,
         endpoint: str | None = None,
-        auth_type: Literal["none", "bearer_env", "anthropic_key_env", "header_env"] | None = None,
+        auth_type: Literal[
+            "none",
+            "bearer_env",
+            "anthropic_key_env",
+            "header_env",
+            "bearer_encrypted",
+            "anthropic_key_encrypted",
+            "header_encrypted",
+        ]
+        | None = None,
         auth_env_var: str | None = None,
         auth_header_name: str | None = None,
+        api_key: str | None = None,
         default_privacy_levels: list[str] | None = None,
         is_enabled: bool = True,
     ) -> dict[str, Any]:
-        """Create or update an API gateway in SQLite and hot-reload dependent models."""
+        """Create or update an API gateway in SQLite (encrypting api_key with Fernet if given)."""
         resolved_id = slugify_id(provider_id or name)
         resolved_endpoint = (endpoint or "").strip()
         if not resolved_endpoint:
@@ -276,13 +292,49 @@ class DynamicCatalogManager:
             else:
                 raise ValueError(f"Se requiere `endpoint` para adapter_type='{adapter_type}'.")
 
-        default_auth_type, default_env = _DEFAULT_AUTH.get(adapter_type, ("none", None))
-        resolved_auth_type = auth_type or default_auth_type
-        resolved_env_var = auth_env_var if auth_env_var is not None else default_env
-        if resolved_auth_type == "none":
+        existing = await self._store.get_provider(resolved_id)
+        secret_enc: str | None = None
+        secret_prefix: str | None = None
+        resolved_env_var: str | None = auth_env_var
+
+        if api_key is not None and api_key.strip():
+            secret_enc = encrypt_secret(api_key.strip())
+            secret_prefix = mask_secret_prefix(api_key.strip())
+            if auth_type in {"bearer_encrypted", "anthropic_key_encrypted", "header_encrypted"}:
+                resolved_auth_type: str = auth_type
+            elif adapter_type == "anthropic":
+                resolved_auth_type = "anthropic_key_encrypted"
+            elif auth_header_name:
+                resolved_auth_type = "header_encrypted"
+            else:
+                resolved_auth_type = "bearer_encrypted"
             resolved_env_var = None
-        elif not resolved_env_var:
-            raise ValueError(f"Se requiere `auth_env_var` cuando auth_type='{resolved_auth_type}'.")
+        else:
+            default_auth_type, default_env = _DEFAULT_AUTH.get(adapter_type, ("none", None))
+            resolved_auth_type = auth_type or (
+                str(existing["auth_type"]) if existing else default_auth_type
+            )
+            if resolved_auth_type == "none":
+                resolved_env_var = None
+            elif resolved_auth_type.endswith("_encrypted"):
+                if existing and existing.get("auth_secret_enc"):
+                    secret_enc = str(existing["auth_secret_enc"])
+                    secret_prefix = existing.get("auth_secret_prefix")
+                    resolved_env_var = None
+                else:
+                    raise ValueError(
+                        "Debes introducir la API key del proveedor para guardarla cifrada."
+                    )
+            else:
+                resolved_env_var = (
+                    auth_env_var
+                    if auth_env_var is not None
+                    else (existing.get("auth_env_var") if existing else default_env)
+                )
+                if not resolved_env_var:
+                    raise ValueError(
+                        f"Se requiere `api_key` o `auth_env_var` para '{resolved_auth_type}'."
+                    )
 
         priv_levels = default_privacy_levels or (
             ["public", "private", "restricted"] if adapter_type == "ollama" else ["public"]
@@ -296,10 +348,13 @@ class DynamicCatalogManager:
             auth_type=resolved_auth_type,
             auth_env_var=resolved_env_var,
             auth_header_name=auth_header_name,
+            auth_secret_enc=secret_enc,
+            auth_secret_prefix=secret_prefix,
             default_privacy_levels=priv_levels,
             is_enabled=is_enabled,
         )
         await self.reload_from_db()
+        saved.pop("auth_secret_enc", None)
         return saved
 
     async def delete_provider(self, provider_id: str) -> bool:
@@ -326,6 +381,7 @@ class DynamicCatalogManager:
             type=prov["auth_type"],
             env_var=prov["auth_env_var"],
             header_name=prov["auth_header_name"],
+            secret_enc=prov.get("auth_secret_enc"),
         )
         headers = resolve_auth_headers(auth)
         endpoint = prov["endpoint"].rstrip("/")
@@ -469,6 +525,7 @@ class DynamicCatalogManager:
                 type=prov["auth_type"],
                 env_var=prov["auth_env_var"],
                 header_name=prov["auth_header_name"],
+                secret_enc=prov.get("auth_secret_enc"),
             ),
             cost=CostConfig(
                 type=resolved_cost_type,

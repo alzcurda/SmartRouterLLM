@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
+from smart_router_llm.config.secrets import SecretEncryptionError, decrypt_secret
 from smart_router_llm.schemas.config import AuthConfig, ModelEntry
 from smart_router_llm.schemas.openai import ChatCompletionRequest
 
@@ -82,9 +83,24 @@ class ProviderResult:
 
 
 def resolve_auth_headers(auth: AuthConfig) -> dict[str, str]:
-    """Build authorization headers from environment variables without logging secrets."""
+    """Build authorization headers from env vars or Fernet-encrypted SQLite secrets."""
     if auth.type == "none":
         return {}
+
+    if auth.type in {"bearer_encrypted", "anthropic_key_encrypted", "header_encrypted"}:
+        if not auth.secret_enc:
+            raise ProviderConfigError("Falta la credencial cifrada del proveedor en SQLite.")
+        try:
+            secret = decrypt_secret(auth.secret_enc)
+        except SecretEncryptionError as exc:
+            raise ProviderConfigError(str(exc)) from exc
+        if auth.type == "bearer_encrypted":
+            return {"Authorization": f"Bearer {secret}"}
+        if auth.type == "anthropic_key_encrypted":
+            return {"x-api-key": secret}
+        assert auth.header_name is not None
+        return {auth.header_name: secret}
+
     assert auth.env_var is not None
     secret = os.environ.get(auth.env_var, "").strip()
     if not secret:

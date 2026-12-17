@@ -280,7 +280,7 @@
         <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
           <div>
             <h3 style="margin:0;">1. API Gateways (Proveedores en SQLite)</h3>
-            <p class="kpi-label" style="margin:4px 0 0;">Da de alta un gateway local (Ollama) o remoto (Gemini, OpenAI, etc.) referenciando su variable de entorno en <code>.env</code>; las claves nunca se guardan en SQLite.</p>
+            <p class="kpi-label" style="margin:4px 0 0;">Da de alta un gateway local (Ollama) o remoto (Gemini, OpenAI, Anthropic, etc.). Su API key se cifra con Fernet (usando <code>SMART_ROUTER_API_KEY</code> como clave maestra) antes de guardarse en SQLite.</p>
           </div>
           <button id="toggleNewProviderBtn" class="primary small">+ Nuevo API Gateway</button>
         </div>
@@ -288,13 +288,13 @@
           <div class="grid" style="margin-bottom: 10px;">
             <div>
               <label class="kpi-label">Nombre del Gateway</label>
-              <input id="provName" placeholder="p. ej. Ollama NAS / Gemini Principal" />
+              <input id="provName" placeholder="p. ej. Ollama NAS / Gemini Trabajo" />
             </div>
             <div>
               <label class="kpi-label">Tipo de adaptador</label>
               <select id="provAdapter">
                 <option value="ollama">ollama (local, privado)</option>
-                <option value="gemini">gemini (endpoint oficial automático)</option>
+                <option value="gemini" selected>gemini (endpoint oficial automático)</option>
                 <option value="openai">openai (endpoint oficial automático)</option>
                 <option value="openai_compatible">openai_compatible (URL custom)</option>
                 <option value="anthropic">anthropic</option>
@@ -305,13 +305,12 @@
               <input id="provEndpoint" placeholder="Automático según adaptador" />
             </div>
             <div>
-              <label class="kpi-label">Variable de credencial (.env)</label>
-              <input id="provEnvVar" list="envCredList" placeholder="Sin clave en ollama / p. ej. GEMINI_API_KEY" />
-              <datalist id="envCredList"></datalist>
+              <label class="kpi-label">API Key del proveedor (cifrada en SQLite)</label>
+              <input id="provApiKey" type="password" autocomplete="off" placeholder="Pega la API key (vacío en ollama)" />
             </div>
           </div>
           <div class="row" style="justify-content: space-between;">
-            <span id="envCredHint" class="kpi-label"></span>
+            <span class="kpi-label">Se cifra en reposo con <code>SMART_ROUTER_API_KEY</code>; nunca vuelve a mostrarse en claro ni requiere editar <code>.env</code>.</span>
             <div class="row">
               <button id="cancelProviderBtn" class="small">Cancelar</button>
               <button id="saveProviderBtn" class="primary small">Guardar API Gateway</button>
@@ -325,7 +324,7 @@
                 <th data-tip="Nombre legible e identificador único (provider_id) del API Gateway guardado en SQLite.">Gateway</th>
                 <th data-tip="Tipo de adaptador/protocolo usado para hablar con este gateway (ollama, gemini, openai, openai_compatible, anthropic).">Adaptador</th>
                 <th data-tip="URL base a la que Smart Router LLM envía las llamadas HTTP de este gateway.">Endpoint</th>
-                <th data-tip="Variable de entorno en .env que aporta la API key (SET = cargada; las claves nunca se guardan en SQLite).">Credencial</th>
+                <th data-tip="Estado de la API key del gateway: cifrada en SQLite con SMART_ROUTER_API_KEY, cargada desde .env o sin clave en Ollama local.">Credencial</th>
                 <th data-tip="Niveles de privacidad permitidos por defecto al registrar modelos de este gateway (los datos private/restricted nunca salen a cloud).">Privacidad</th>
                 <th data-tip="Número de modelos disponibles detectados en el gateway (y cuántos tienes ya registrados/seleccionados en Smart Router).">Modelos disponibles</th>
                 <th data-tip="Consultar los modelos disponibles en vivo en el gateway o eliminar el gateway.">Acciones</th>
@@ -614,29 +613,25 @@
         apiFetch('/v1/router/queue').then(r => r.json()),
       ]);
 
-      // Populate env credential hints (names + SET status only, never values)
-      const creds = pData.env_credentials || [];
-      document.getElementById('envCredList').innerHTML = creds
-        .map(c => `<option value="${esc(c.env_var)}">${esc(c.env_var)} (${c.is_set ? 'SET' : 'NO CONFIGURADA'})</option>`)
-        .join('');
-      const setNames = creds.filter(c => c.is_set).map(c => c.env_var);
-      document.getElementById('envCredHint').textContent =
-        setNames.length ? `Variables listas en .env: ${setNames.join(', ')}` : 'Ninguna *_API_KEY detectada en .env';
-
       document.getElementById('providersBody').innerHTML = (pData.providers || []).map(p => {
         const availLabel = p.available_models_count !== null && p.available_models_count !== undefined
           ? `<strong>${p.available_models_count}</strong> disponible${p.available_models_count === 1 ? '' : 's'}`
           : '<span class="kpi-label">Sin explorar</span>';
         const regLabel = `${p.registered_models_count} registrado${p.registered_models_count === 1 ? '' : 's'}`;
+        let credHtml = '<span class="badge ok">Sin clave (local)</span>';
+        if (String(p.auth_type || '').endsWith('_encrypted')) {
+          credHtml = p.credential_configured
+            ? `<span class="badge ok">Cifrada SQLite</span> <code class="kpi-label">${esc(p.auth_secret_prefix || '')}</code>`
+            : '<span class="badge err">Falta clave</span>';
+        } else if (p.auth_type !== 'none') {
+          credHtml = `<code>${esc(p.auth_env_var || '-')}</code> ` + (p.credential_configured ? '<span class="badge ok">ENV</span>' : '<span class="badge err">FALTA</span>');
+        }
         return `
         <tr>
           <td><strong>${esc(p.name)}</strong><div class="kpi-label"><code>${esc(p.provider_id)}</code></div></td>
           <td><span class="badge muted">${esc(p.adapter_type)}</span></td>
           <td><code>${esc(p.endpoint)}</code></td>
-          <td>${p.auth_type === 'none'
-            ? '<span class="badge ok">Sin clave (local)</span>'
-            : `<code>${esc(p.auth_env_var || '-')}</code> ` + (p.credential_configured ? '<span class="badge ok">SET</span>' : '<span class="badge err">FALTA</span>')
-          }</td>
+          <td>${credHtml}</td>
           <td>${esc((p.default_privacy_levels || []).join(', '))}</td>
           <td><div>${availLabel}</div><div class="kpi-label">${regLabel}</div></td>
           <td class="row">
@@ -844,12 +839,16 @@
       const name = document.getElementById('provName').value.trim();
       const adapter_type = document.getElementById('provAdapter').value;
       const endpoint = document.getElementById('provEndpoint').value.trim() || null;
-      const auth_env_var = document.getElementById('provEnvVar').value.trim() || null;
+      const api_key = document.getElementById('provApiKey').value.trim() || null;
       if (!name) { alert('Indica un nombre para el API Gateway.'); return; }
       const body = { name, adapter_type, endpoint };
-      if (auth_env_var) {
-        body.auth_type = adapter_type === 'anthropic' ? 'anthropic_key_env' : 'bearer_env';
-        body.auth_env_var = auth_env_var;
+      if (adapter_type === 'ollama') {
+        body.auth_type = 'none';
+      } else if (api_key) {
+        body.api_key = api_key;
+      } else {
+        alert('Introduce la API key del proveedor (se guardará cifrada en SQLite).');
+        return;
       }
       const resp = await apiFetch('/v1/router/providers', {
         method: 'POST',
@@ -860,8 +859,8 @@
       document.getElementById('newProviderForm').classList.add('hidden');
       document.getElementById('provName').value = '';
       document.getElementById('provEndpoint').value = '';
-      document.getElementById('provEnvVar').value = '';
-      document.getElementById('learningActionMsg').textContent = `Gateway '${data.name}' guardado.`;
+      document.getElementById('provApiKey').value = '';
+      document.getElementById('learningActionMsg').textContent = `Gateway '${data.name}' guardado con credencial cifrada en SQLite.`;
       await loadAll();
     });
 

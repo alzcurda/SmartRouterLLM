@@ -128,9 +128,21 @@ class UpsertProviderRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     adapter_type: AdapterType
     endpoint: str | None = None
-    auth_type: Literal["none", "bearer_env", "anthropic_key_env", "header_env"] | None = None
+    auth_type: (
+        Literal[
+            "none",
+            "bearer_env",
+            "anthropic_key_env",
+            "header_env",
+            "bearer_encrypted",
+            "anthropic_key_encrypted",
+            "header_encrypted",
+        ]
+        | None
+    ) = None
     auth_env_var: str | None = None
     auth_header_name: str | None = None
+    api_key: str | None = None
     default_privacy_levels: list[PrivacyLevel] | None = None
     is_enabled: bool = True
 
@@ -515,6 +527,7 @@ async def upsert_provider(
             auth_type=body.auth_type,
             auth_env_var=body.auth_env_var,
             auth_header_name=body.auth_header_name,
+            api_key=body.api_key,
             default_privacy_levels=(
                 [str(p) for p in body.default_privacy_levels]
                 if body.default_privacy_levels is not None

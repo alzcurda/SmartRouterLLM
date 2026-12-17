@@ -20,20 +20,34 @@ from smart_router_llm.schemas.routing import (
 
 
 class AuthConfig(BaseModel):
-    """Provider credential reference (never stores plaintext secrets)."""
+    """Provider credential reference (env var or Fernet-encrypted SQLite ciphertext)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["none", "bearer_env", "anthropic_key_env", "header_env"] = "none"
+    type: Literal[
+        "none",
+        "bearer_env",
+        "anthropic_key_env",
+        "header_env",
+        "bearer_encrypted",
+        "anthropic_key_encrypted",
+        "header_encrypted",
+    ] = "none"
     env_var: str | None = None
     header_name: str | None = None
+    secret_enc: str | None = None
 
     @model_validator(mode="after")
     def _validate_auth(self) -> AuthConfig:
-        if self.type != "none" and not self.env_var:
+        if self.type in {"bearer_env", "anthropic_key_env", "header_env"} and not self.env_var:
             raise ValueError(f"auth.env_var is required when auth.type={self.type!r}")
-        if self.type == "header_env" and not self.header_name:
-            raise ValueError("auth.header_name is required when auth.type='header_env'")
+        if (
+            self.type in {"bearer_encrypted", "anthropic_key_encrypted", "header_encrypted"}
+            and not self.secret_enc
+        ):
+            raise ValueError(f"auth.secret_enc is required when auth.type={self.type!r}")
+        if self.type in {"header_env", "header_encrypted"} and not self.header_name:
+            raise ValueError(f"auth.header_name is required when auth.type={self.type!r}")
         return self
 
 

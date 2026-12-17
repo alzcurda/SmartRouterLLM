@@ -18,8 +18,10 @@ Tener que editar YAML por SSH, ejecutar `ollama pull` a mano y reiniciar el cont
 1. **Modelo de dos niveles persistido en SQLite (`data/smart_router.db`):**
    - Tabla **`providers`** (API Gateways): `provider_id`, `name`, `adapter_type` (`ollama` | `gemini` | `openai` | `openai_compatible` | `anthropic`), `endpoint`, `auth_type`, `auth_env_var`, `auth_header_name`, `default_privacy_levels_json`, `is_enabled`, `created_at`, `updated_at`.
    - Tabla **`registered_models`**: `model_id`, `provider_id` (FK a `providers`), `enabled`, `config_json` (serialización Pydantic completa de `ModelEntry`), `created_at`, `updated_at`.
-2. **Seguridad de credenciales sin concesiones:**
-   - Las claves de proveedores **nunca se guardan en claro en SQLite**: cada gateway referencia únicamente el nombre de una variable de entorno (`auth_env_var`, p. ej. `GEMINI_API_KEY`). La UI muestra qué variables `*_API_KEY` están presentes (`SET`) sin exponer jamás su valor.
+2. **Seguridad de credenciales (cifrado autenticado en SQLite con clave maestra única):**
+   - El fichero `.env` solo necesita una única clave maestra: **`SMART_ROUTER_API_KEY`** (o `SMART_ROUTER_SECRET_KEY` si se desea separar rotación). No hace falta declarar `GEMINI_API_KEY`, `OPENAI_API_KEY` ni `ANTHROPIC_API_KEY` en `.env`.
+   - Al dar de alta un API Gateway desde `/ui`, su API key se cifra en reposo con **Fernet (`cryptography`)** derivado de `SMART_ROUTER_API_KEY` antes de persistirse en `providers.auth_secret_enc` (guardando solo un prefijo enmascarado para identificación visual).
+   - Ni los endpoints de consulta ni los logs exponen jamás el texto claro ni el texto cifrado; se descifra únicamente en memoria en el instante de realizar la petición HTTP saliente al proveedor. (Se mantiene soporte opcional `*_env` por retrocompatibilidad).
 3. **Recarga en caliente y arranque sin YAML obligatorio:**
    - Si no existe `config/models.yaml`, el servicio arranca igualmente limpio (0 modelos) listo para administrarse desde `/ui`.
    - Si existe `config/models.yaml` y las tablas `providers` / `registered_models` están vacías en el primer arranque, se importa automáticamente como semilla inicial a SQLite.

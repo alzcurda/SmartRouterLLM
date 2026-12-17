@@ -8,6 +8,12 @@ import httpx
 import pytest
 import respx
 
+from smart_router_llm.config.secrets import (
+    SecretEncryptionError,
+    decrypt_secret,
+    encrypt_secret,
+    mask_secret_prefix,
+)
 from smart_router_llm.main import create_app
 from smart_router_llm.schemas.config import ModelRegistryConfig, RuntimeSettings
 from tests.conftest import make_test_policies
@@ -281,3 +287,163 @@ async def test_two_gemini_gateways_register_same_model_independently(
             by_id = {m["id"]: m for m in detail["models"]}
             assert by_id["gemini-personal:gemini-3.8-flash"]["provider_name"] == "Gemini Personal"
             assert by_id["gemini-trabajo:gemini-3.8-flash"]["provider_name"] == "Gemini Trabajo"
+
+
+def test_fernet_secret_encryption_roundtrip_and_errors() -> None:
+    """Fernet helper encrypts/decrypts via SMART_ROUTER_API_KEY and rejects wrong/missing master."""
+    env_a = {"SMART_ROUTER_API_KEY": "master-secret-alpha"}
+    env_b = {"SMART_ROUTER_API_KEY": "master-secret-beta"}
+
+    token = encrypt_secret("AIzaSyDummyKey987654", env=env_a)
+    assert "AIzaSy" not in token
+    assert decrypt_secret(token, env=env_a) == "AIzaSyDummyKey987654"
+    assert mask_secret_prefix("AIzaSyDummyKey987654") == "AIzaS...54"
+    assert mask_secret_prefix("short") == "***"
+
+    with pytest.raises(SecretEncryptionError):
+        decrypt_secret(token, env=env_b)
+
+    with pytest.raises(SecretEncryptionError):
+        encrypt_secret("AIzaSyDummyKey987654", env={})
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_encrypted_sqlite_provider_api_key_discovery_routing_and_update(
+    tmp_path: Path,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Provider API key stored encrypted in SQLite works with no GEMINI_API_KEY in env."""
+    monkeypatch.setenv("SMART_ROUTER_API_KEY", "master-key-for-sqlite-encryption")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    secret_key = "AIzaSyEncryptedSQLiteTestKey42"
+
+    app = create_app(
+        settings=RuntimeSettings(
+            models_config=str(tmp_path / "missing.yaml"),
+            policies_config=str(tmp_path / "missing_p.yaml"),
+            db_path=str(tmp_path / "encrypted_creds.db"),
+        ),
+        registry=ModelRegistryConfig(models=[]),
+        policies=make_test_policies(),
+        http_client=httpx.AsyncClient(),
+    )
+
+    discover_route = respx.get(
+        "https://generativelanguage.googleapis.com/v1beta/openai/models"
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            json={"data": [{"id": "models/gemini-3.8-flash", "owned_by": "google"}]},
+        )
+    )
+    chat_route = respx.post(
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-enc-1",
+                "object": "chat.completion",
+                "model": "gemini-3.8-flash",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "OK desde SQLite cifrado"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+            },
+        )
+    )
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            # 1. Create gateway with plaintext api_key -> stored encrypted in SQLite
+            r_create = await client.post(
+                "/v1/router/providers",
+                headers=auth_headers,
+                json={
+                    "provider_id": "gemini-vault",
+                    "name": "Gemini Vault",
+                    "adapter_type": "gemini",
+                    "api_key": secret_key,
+                },
+            )
+            assert r_create.status_code == 201
+            created = r_create.json()
+            assert created["auth_type"] == "bearer_encrypted"
+            assert created["has_encrypted_secret"] is True
+            assert created["auth_secret_prefix"] == "AIzaS...42"
+            assert "auth_secret_enc" not in created
+            assert secret_key not in r_create.text
+
+            # 2. Listing providers never leaks plaintext or ciphertext
+            r_list = await client.get("/v1/router/providers", headers=auth_headers)
+            assert r_list.status_code == 200
+            assert secret_key not in r_list.text
+            listed = r_list.json()["providers"][0]
+            assert listed["has_encrypted_secret"] is True
+            assert listed["credential_configured"] is True
+            assert listed["available_models_count"] == 1
+            assert "auth_secret_enc" not in listed
+
+            # 3. Discovery decrypts key and sends Authorization header
+            r_disc = await client.get(
+                "/v1/router/providers/gemini-vault/discover", headers=auth_headers
+            )
+            assert r_disc.status_code == 200
+            assert discover_route.called
+            assert (
+                discover_route.calls.last.request.headers["authorization"] == f"Bearer {secret_key}"
+            )
+
+            # 4. Register gemini-3.8-flash and send routed chat completion
+            r_reg = await client.post(
+                "/v1/router/models",
+                headers=auth_headers,
+                json={"provider_id": "gemini-vault", "provider_model": "gemini-3.8-flash"},
+            )
+            assert r_reg.status_code == 201
+
+            r_chat = await client.post(
+                "/v1/chat/completions",
+                headers=auth_headers,
+                json={
+                    "model": "auto",
+                    "messages": [{"role": "user", "content": "Di OK"}],
+                },
+            )
+            assert r_chat.status_code == 200
+            assert chat_route.called
+            assert chat_route.calls.last.request.headers["authorization"] == f"Bearer {secret_key}"
+
+            # 5. Updating gateway name without sending api_key preserves encrypted secret
+            r_upd = await client.post(
+                "/v1/router/providers",
+                headers=auth_headers,
+                json={
+                    "provider_id": "gemini-vault",
+                    "name": "Gemini Vault Renovado",
+                    "adapter_type": "gemini",
+                },
+            )
+            assert r_upd.status_code == 201
+            updated = r_upd.json()
+            assert updated["name"] == "Gemini Vault Renovado"
+            assert updated["auth_type"] == "bearer_encrypted"
+            assert updated["has_encrypted_secret"] is True
+            assert updated["auth_secret_prefix"] == "AIzaS...42"
+
+            # Verify discovery still authenticates cleanly after name-only update
+            r_disc2 = await client.get(
+                "/v1/router/providers/gemini-vault/discover", headers=auth_headers
+            )
+            assert r_disc2.status_code == 200
+            assert (
+                discover_route.calls.last.request.headers["authorization"] == f"Bearer {secret_key}"
+            )
