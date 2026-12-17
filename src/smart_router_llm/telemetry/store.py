@@ -136,6 +136,8 @@ CREATE TABLE IF NOT EXISTS providers (
     auth_header_name TEXT,
     default_privacy_levels_json TEXT NOT NULL,
     is_enabled INTEGER NOT NULL DEFAULT 1,
+    available_models_count INTEGER,
+    last_discovered_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -252,6 +254,17 @@ class TelemetryStore:
         await self._conn.execute("PRAGMA busy_timeout=5000;")
         await self._conn.execute("PRAGMA foreign_keys=ON;")
         await self._conn.executescript(_SCHEMA_SQL)
+        # Safe idempotent column migrations for existing databases
+        cursor = await self._conn.execute("PRAGMA table_info(providers)")
+        existing_cols = {str(r["name"]) for r in await cursor.fetchall()}
+        if "available_models_count" not in existing_cols:
+            await self._conn.execute(
+                "ALTER TABLE providers ADD COLUMN available_models_count INTEGER"
+            )
+        if "last_discovered_at" not in existing_cols:
+            await self._conn.execute(
+                "ALTER TABLE providers ADD COLUMN last_discovered_at TEXT"
+            )
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -1095,6 +1108,12 @@ class TelemetryStore:
             "auth_header_name": row["auth_header_name"],
             "default_privacy_levels": json.loads(row["default_privacy_levels_json"]),
             "is_enabled": bool(row["is_enabled"]),
+            "available_models_count": (
+                int(row["available_models_count"])
+                if row["available_models_count"] is not None
+                else None
+            ),
+            "last_discovered_at": row["last_discovered_at"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -1114,11 +1133,30 @@ class TelemetryStore:
                 "auth_header_name": r["auth_header_name"],
                 "default_privacy_levels": json.loads(r["default_privacy_levels_json"]),
                 "is_enabled": bool(r["is_enabled"]),
+                "available_models_count": (
+                    int(r["available_models_count"])
+                    if r["available_models_count"] is not None
+                    else None
+                ),
+                "last_discovered_at": r["last_discovered_at"],
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
             for r in await cursor.fetchall()
         ]
+
+    async def update_provider_discovery_count(self, provider_id: str, count: int) -> None:
+        """Persist last discovered available model count for a provider gateway."""
+        conn = self._require_conn()
+        await conn.execute(
+            """
+            UPDATE providers
+            SET available_models_count = ?, last_discovered_at = ?
+            WHERE provider_id = ?
+            """,
+            (count, utc_now_iso(), provider_id),
+        )
+        await conn.commit()
 
     async def delete_provider(self, provider_id: str) -> bool:
         """Delete a provider gateway by id."""

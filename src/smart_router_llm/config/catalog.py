@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -206,9 +207,27 @@ class DynamicCatalogManager:
         pid = self._model_provider_map.get(model_id)
         return self._provider_names.get(pid) if pid else None
 
-    async def list_providers(self) -> list[dict[str, Any]]:
-        """Return all providers enriched with credential readiness and registered model count."""
+    async def list_providers(self, *, refresh_missing_counts: bool = True) -> list[dict[str, Any]]:
+        """Return providers enriched with credential readiness and model counts."""
         providers = await self._store.list_providers()
+        if refresh_missing_counts:
+            missing = [
+                p
+                for p in providers
+                if p["is_enabled"]
+                and p.get("available_models_count") is None
+                and p["adapter_type"] in {"ollama", "gemini", "openai", "openai_compatible"}
+            ]
+            if missing:
+                async def _try_discover(pid: str) -> None:
+                    try:
+                        await asyncio.wait_for(self.discover_models(pid), timeout=6.0)
+                    except Exception:
+                        logger.debug("No se pudo precargar conteo de modelos para %s", pid)
+
+                await asyncio.gather(*(_try_discover(str(p["provider_id"])) for p in missing))
+                providers = await self._store.list_providers()
+
         models = await self._store.list_registered_models()
         counts: dict[str, int] = {}
         for m in models:
@@ -363,6 +382,7 @@ class DynamicCatalogManager:
                 "message": "Este adaptador requiere alta manual del nombre del modelo.",
             }
 
+        await self._store.update_provider_discovery_count(provider_id, len(discovered))
         return {
             "provider_id": provider_id,
             "adapter_type": prov["adapter_type"],

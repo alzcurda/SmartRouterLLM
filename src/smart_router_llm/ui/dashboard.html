@@ -95,6 +95,36 @@
     table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
     th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
+    th[data-tip] { cursor: help; }
+    .tip-q {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      margin-left: 4px;
+      border-radius: 50%;
+      border: 1px solid #475569;
+      color: #94a3b8;
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: none;
+      vertical-align: middle;
+    }
+    #srTooltip {
+      position: fixed;
+      z-index: 9999;
+      max-width: 300px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: #020617;
+      border: 1px solid #475569;
+      color: #e2e8f0;
+      font-size: 0.8rem;
+      line-height: 1.35;
+      pointer-events: none;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
     tr:hover td { background: rgba(56, 189, 248, 0.05); }
     input, select, textarea {
       background: var(--surface-2);
@@ -194,7 +224,14 @@
         <div style="overflow-x:auto;">
           <table>
             <thead>
-              <tr><th>Modelo</th><th>Peticiones</th><th>Tokens entrada</th><th>Tokens salida</th><th>Coste (EUR)</th><th>Latencia media</th></tr>
+              <tr>
+                <th data-tip="Identificador del modelo que atendió finalmente la petición.">Modelo</th>
+                <th data-tip="Número total de peticiones completadas o fallidas asignadas a este modelo en el periodo.">Peticiones</th>
+                <th data-tip="Tokens totales de entrada (prompts y contexto) procesados por este modelo.">Tokens entrada</th>
+                <th data-tip="Tokens totales generados en las respuestas de este modelo.">Tokens salida</th>
+                <th data-tip="Gasto acumulado en euros según las tarifas configuradas del modelo.">Coste (EUR)</th>
+                <th data-tip="Tiempo medio de respuesta extremo a extremo (incluyendo espera en cola si aplica).">Latencia media</th>
+              </tr>
             </thead>
             <tbody id="byModelBody"></tbody>
           </table>
@@ -205,7 +242,13 @@
         <div style="overflow-x:auto;">
           <table>
             <thead>
-              <tr><th>Aplicación</th><th>Peticiones</th><th>Tokens entrada</th><th>Tokens salida</th><th>Coste (EUR)</th></tr>
+              <tr>
+                <th data-tip="Nombre de la aplicación cliente (deducida de su API key o cabecera X-SmartRouter-App).">Aplicación</th>
+                <th data-tip="Número total de peticiones enviadas por esta aplicación en el periodo.">Peticiones</th>
+                <th data-tip="Tokens totales de entrada enviados por esta aplicación.">Tokens entrada</th>
+                <th data-tip="Tokens totales de salida generados para esta aplicación.">Tokens salida</th>
+                <th data-tip="Gasto total acumulado en euros atribuido a esta aplicación.">Coste (EUR)</th>
+              </tr>
             </thead>
             <tbody id="byAppBody"></tbody>
           </table>
@@ -223,8 +266,15 @@
           <table>
             <thead>
               <tr>
-                <th>Fecha (UTC)</th><th>App</th><th>Solicitado → Elegido</th><th>Privacidad</th>
-                <th>Estado</th><th>Escalados</th><th>Latencia</th><th>Coste</th><th>Etiquetar</th>
+                <th data-tip="Fecha y hora UTC de la decisión; haz clic para ver señales, candidatos e intentos.">Fecha (UTC)</th>
+                <th data-tip="Aplicación de origen que realizó la llamada.">App</th>
+                <th data-tip="Alias o modelo solicitado por el cliente y modelo real seleccionado por el router.">Solicitado → Elegido</th>
+                <th data-tip="Nivel de privacidad declarado: public (puede ir a cloud), private o restricted (solo local).">Privacidad</th>
+                <th data-tip="Resultado final de la petición (succeeded, failed, estimated, awaiting_confirmation, rejected_policy, cancelled).">Estado</th>
+                <th data-tip="Número de veces que el router escaló a otro candidato tras error de proveedor o fallo de validación.">Escalados</th>
+                <th data-tip="Tiempo total de ejecución de la petición incluyendo posibles reintentos.">Latencia</th>
+                <th data-tip="Coste real acumulado en euros de todos los intentos de esta petición.">Coste</th>
+                <th data-tip="Etiqueta manualmente el resultado (Bueno, Aceptable o Malo) para calibración y entrenamiento.">Etiquetar</th>
               </tr>
             </thead>
             <tbody id="decisionsBody"></tbody>
@@ -286,7 +336,15 @@
         <div style="overflow-x:auto;">
           <table>
             <thead>
-              <tr><th>Gateway</th><th>Adaptador</th><th>Endpoint</th><th>Credencial</th><th>Privacidad</th><th>Modelos</th><th>Acciones</th></tr>
+              <tr>
+                <th data-tip="Nombre legible e identificador único (provider_id) del API Gateway guardado en SQLite.">Gateway</th>
+                <th data-tip="Tipo de adaptador/protocolo usado para hablar con este gateway (ollama, gemini, openai, openai_compatible, anthropic).">Adaptador</th>
+                <th data-tip="URL base a la que Smart Router LLM envía las llamadas HTTP de este gateway.">Endpoint</th>
+                <th data-tip="Variable de entorno en .env que aporta la API key (SET = cargada; las claves nunca se guardan en SQLite).">Credencial</th>
+                <th data-tip="Niveles de privacidad permitidos por defecto al registrar modelos de este gateway (los datos private/restricted nunca salen a cloud).">Privacidad</th>
+                <th data-tip="Número de modelos disponibles detectados en el gateway (y cuántos tienes ya registrados/seleccionados en Smart Router).">Modelos disponibles</th>
+                <th data-tip="Consultar los modelos disponibles en vivo en el gateway o eliminar el gateway.">Acciones</th>
+              </tr>
             </thead>
             <tbody id="providersBody"></tbody>
           </table>
@@ -317,7 +375,13 @@
         <div style="overflow-x:auto; max-height: 360px; overflow-y: auto;">
           <table>
             <thead>
-              <tr><th>Modelo en Gateway</th><th>ID al registrar</th><th>Detalle</th><th>Estado</th><th>Acción</th></tr>
+              <tr>
+                <th data-tip="Nombre exacto del modelo tal como lo expone el gateway (tag de Ollama o ID oficial de API).">Modelo en Gateway</th>
+                <th data-tip="Identificador compuesto único (gateway:modelo) que recibirá al darlo de alta en Smart Router LLM.">ID al registrar</th>
+                <th data-tip="Tamaño, parámetros y cuantización (en Ollama) o proveedor propietario (en APIs cloud).">Detalle</th>
+                <th data-tip="Indica si este modelo ya está dado de alta en este gateway o sigue disponible para registrar.">Estado</th>
+                <th data-tip="Dar de alta el modelo en SQLite con recarga instantánea en caliente.">Acción</th>
+              </tr>
             </thead>
             <tbody id="discoverBody"></tbody>
           </table>
@@ -336,7 +400,17 @@
         <div style="overflow-x:auto;">
           <table>
             <thead>
-              <tr><th>ID en Router</th><th>API Gateway</th><th>Modelo</th><th>Coste</th><th>Privacidad</th><th>Prefill / Decode</th><th>Calidad</th><th>Estado</th><th>Acciones</th></tr>
+              <tr>
+                <th data-tip="Identificador único del modelo en Smart Router LLM (usable directamente en el parámetro 'model') y estado ON/OFF.">ID en Router</th>
+                <th data-tip="API Gateway concreto del que proviene el modelo (nombre, provider_id y tipo de adaptador).">API Gateway</th>
+                <th data-tip="Nombre exacto del modelo enviado al gateway local o remoto en cada petición.">Modelo</th>
+                <th data-tip="Modalidad de coste: free_local (gratis en tu CPU), per_token (pago por token) o subscription_quota (cuota).">Coste</th>
+                <th data-tip="Niveles de sensibilidad autorizados para este modelo (regla dura no negociable).">Privacidad</th>
+                <th data-tip="Velocidad de lectura del prompt (prefill) y generación (decode) en tokens/s; 'measured' indica medición real en tu hardware.">Prefill / Decode</th>
+                <th data-tip="Puntuación de calidad esperada (0 a 1); 'calibrated' indica ajuste bayesiano con datos reales y feedback.">Calidad</th>
+                <th data-tip="'verified' si sus datos principales están confirmados; 'unverified' si quedan tarifas o velocidades sin verificar.">Estado</th>
+                <th data-tip="Activar/Desactivar en caliente, Probar conectividad y velocidad real, o Borrar del registro.">Acciones</th>
+              </tr>
             </thead>
             <tbody id="modelsBody"></tbody>
           </table>
@@ -405,7 +479,14 @@
         <div style="overflow-x:auto;">
           <table>
             <thead>
-              <tr><th>App</th><th>Prefijo</th><th>Rol</th><th>Estado</th><th>Último uso</th><th>Acción</th></tr>
+              <tr>
+                <th data-tip="Nombre de la aplicación o usuario al que se atribuirá el consumo de esta clave.">App</th>
+                <th data-tip="Primeros caracteres visibles de la clave (la clave completa nunca se almacena en claro, solo su hash SHA-256).">Prefijo</th>
+                <th data-tip="'client' permite inferencia y lectura; 'admin' permite además gestionar gateways, modelos y claves.">Rol</th>
+                <th data-tip="Indica si la clave está activa o ha sido revocada.">Estado</th>
+                <th data-tip="Última fecha UTC en la que esta clave autenticó una petición.">Último uso</th>
+                <th data-tip="Revocar inmediatamente la clave (deja de ser válida al instante).">Acción</th>
+              </tr>
             </thead>
             <tbody id="keysBody"></tbody>
           </table>
@@ -413,6 +494,8 @@
       </div>
     </section>
   </main>
+
+  <div id="srTooltip" class="hidden"></div>
 
   <div id="authModal" class="modal-backdrop hidden">
     <div class="modal">
@@ -555,7 +638,12 @@
       document.getElementById('envCredHint').textContent =
         setNames.length ? `Variables listas en .env: ${setNames.join(', ')}` : 'Ninguna *_API_KEY detectada en .env';
 
-      document.getElementById('providersBody').innerHTML = (pData.providers || []).map(p => `
+      document.getElementById('providersBody').innerHTML = (pData.providers || []).map(p => {
+        const availLabel = p.available_models_count !== null && p.available_models_count !== undefined
+          ? `<strong>${p.available_models_count}</strong> disponible${p.available_models_count === 1 ? '' : 's'}`
+          : '<span class="kpi-label">Sin explorar</span>';
+        const regLabel = `${p.registered_models_count} registrado${p.registered_models_count === 1 ? '' : 's'}`;
+        return `
         <tr>
           <td><strong>${esc(p.name)}</strong><div class="kpi-label"><code>${esc(p.provider_id)}</code></div></td>
           <td><span class="badge muted">${esc(p.adapter_type)}</span></td>
@@ -565,13 +653,14 @@
             : `<code>${esc(p.auth_env_var || '-')}</code> ` + (p.credential_configured ? '<span class="badge ok">SET</span>' : '<span class="badge err">FALTA</span>')
           }</td>
           <td>${esc((p.default_privacy_levels || []).join(', '))}</td>
-          <td>${p.registered_models_count}</td>
+          <td><div>${availLabel}</div><div class="kpi-label">${regLabel}</div></td>
           <td class="row">
             <button class="primary small" onclick="discoverProvider('${esc(p.provider_id)}','${esc(p.name)}','${esc(p.adapter_type)}')">Descubrir modelos</button>
             <button class="danger small" onclick="deleteProvider('${esc(p.provider_id)}')">Borrar</button>
           </td>
         </tr>
-      `).join('') || '<tr><td colspan="7" class="kpi-label">Aún no hay API Gateways registrados. Pulsa "+ Nuevo API Gateway" para empezar.</td></tr>';
+      `;
+      }).join('') || '<tr><td colspan="7" class="kpi-label">Aún no hay API Gateways registrados. Pulsa "+ Nuevo API Gateway" para empezar.</td></tr>';
 
       document.getElementById('modelsBody').innerHTML = (mData.models || []).map(m => `
         <tr>
@@ -862,6 +951,36 @@
       document.getElementById('newKeyApp').value = '';
       await loadKeys();
     });
+
+    // Initialize crisp non-clipped tooltips (+ native title fallback) on every [data-tip] header
+    (function initTooltips() {
+      const tipEl = document.getElementById('srTooltip');
+      document.querySelectorAll('th[data-tip]').forEach(th => {
+        const text = th.getAttribute('data-tip');
+        th.setAttribute('title', text);
+        const q = document.createElement('span');
+        q.className = 'tip-q';
+        q.textContent = '?';
+        th.appendChild(q);
+        th.addEventListener('mouseenter', e => {
+          tipEl.textContent = text;
+          tipEl.classList.remove('hidden');
+          positionTip(e);
+        });
+        th.addEventListener('mousemove', positionTip);
+        th.addEventListener('mouseleave', () => tipEl.classList.add('hidden'));
+      });
+      function positionTip(e) {
+        const pad = 12;
+        const rect = tipEl.getBoundingClientRect();
+        let left = e.clientX + pad;
+        let top = e.clientY + pad;
+        if (left + rect.width > window.innerWidth - 8) left = Math.max(8, e.clientX - rect.width - pad);
+        if (top + rect.height > window.innerHeight - 8) top = Math.max(8, e.clientY - rect.height - pad);
+        tipEl.style.left = left + 'px';
+        tipEl.style.top = top + 'px';
+      }
+    })();
 
     loadAll();
   </script>
