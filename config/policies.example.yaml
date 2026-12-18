@@ -91,6 +91,11 @@ escalation:
   retry_same_model_on_status: [429, 503]
   # Espera máxima por un hueco de limits.requests_per_minute antes de escalar sin gastar cuota
   rate_limit_max_wait_s: 5.0
+  # ADR-008: circuit breaker en memoria (enfriamiento ante fallos repetidos / cuota / 404)
+  circuit_breaker_enabled: true
+  transient_failure_threshold: 2
+  transient_cooldown_s: 60.0
+  quota_cooldown_s: 600.0
 
 # Presupuestos globales y por aplicación (Fase 1-2)
 budgets:

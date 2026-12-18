@@ -40,6 +40,7 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 - [x] **Optimización de `docker/Dockerfile`:** capa de dependencias separada antes de `COPY src` para rebuilds de código en ~2 s sin tocar PyPI.
 - [x] **Regla global de Antigravity:** `gemini-3.8-flash` fijado como modelo por defecto para cualquier llamada a la API de Gemini.
 - [x] **ADR-007 (revisión frente a propuesta externa "router ligero"):** backoff exponencial en el mismo modelo ante `429`/`503`, límite local `requests_per_minute` aplicado (editable en `/ui`) y cabecera `x-local-only: true` (**46/46 tests**). ✅ Desplegado y verificado en DACNAS (18/12: `x-local-only` → Ollama, passthrough cloud → `403`, valor inválido → `400`, ~46.6 MiB RAM).
+- [x] **ADR-008 (histórico de descubrimiento, salud de modelos y circuit breaker):** tabla `discovered_models` + Bandeja en `/ui`, filtrado Gemini nativo sin no-chat, auto-deshabilitado en `404` / `429` sin cuota, timeouts descriptivos, probe thinking-friendly y `ModelHealthTracker` en memoria (**50/50 tests**).
 
 ---
 

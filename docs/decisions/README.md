@@ -13,6 +13,7 @@ Este directorio recoge las decisiones técnicas no triviales de **Smart Router L
 | [ADR-005](ADR-005-contrato-api-y-metadatos.md) | Contrato de API OpenAI-compatible, metadatos de enrutado y modos `estimate`/`confirm` | Aceptada | Fase 0 |
 | [ADR-006](ADR-006-catalogo-dinamico-gateways-sqlite.md) | Gestión dinámica de API Gateways (proveedores) y modelos en SQLite | Aceptada | Post-Fase 4 |
 | [ADR-007](ADR-007-backoff-rate-limit-local-only.md) | Backoff en el mismo modelo, límite local de peticiones/min y cabecera `x-local-only` | Aceptada | Post-Fase 4 |
+| [ADR-008](ADR-008-historico-descubrimiento-salud-circuit-breaker.md) | Histórico de descubrimiento por gateway, salud de modelos y circuit breaker | Aceptada | Post-Fase 4 |
 
 ## Estados posibles
 
