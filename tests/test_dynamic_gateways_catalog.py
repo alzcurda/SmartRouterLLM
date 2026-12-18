@@ -179,6 +179,26 @@ async def test_zero_yaml_boot_gateway_discovery_registration_probe_and_hot_reloa
             assert r_chat.status_code == 200
             assert r_chat.headers["X-SmartRouter-Model"] == "ollama-qwen3-4b"
 
+            # 6b. Local requests/min limit is editable in hot reload (0 clears it)
+            r_rpm = await client.patch(
+                "/v1/router/models/ollama-qwen3-4b",
+                headers=auth_headers,
+                json={"requests_per_minute": 12},
+            )
+            assert r_rpm.status_code == 200
+            detail = (await client.get("/v1/router/models/detail", headers=auth_headers)).json()
+            rpm_by_id = {m["id"]: m["requests_per_minute"] for m in detail["models"]}
+            assert rpm_by_id["ollama-qwen3-4b"] == 12
+            r_rpm_clear = await client.patch(
+                "/v1/router/models/ollama-qwen3-4b",
+                headers=auth_headers,
+                json={"requests_per_minute": 0},
+            )
+            assert r_rpm_clear.status_code == 200
+            detail = (await client.get("/v1/router/models/detail", headers=auth_headers)).json()
+            rpm_by_id = {m["id"]: m["requests_per_minute"] for m in detail["models"]}
+            assert rpm_by_id["ollama-qwen3-4b"] is None
+
             # 7. Toggle disabled in hot reload -> no longer eligible
             r_off = await client.patch(
                 "/v1/router/models/ollama-qwen3-4b",

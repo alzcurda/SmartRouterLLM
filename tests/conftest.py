@@ -17,6 +17,7 @@ from smart_router_llm.schemas.config import (
     CapabilitiesConfig,
     CostConfig,
     CurrencyConfig,
+    EscalationConfig,
     LimitsConfig,
     ModelEntry,
     ModelRegistryConfig,
@@ -182,6 +183,8 @@ def make_test_policies(*, daily_eur: float = 5.0, monthly_eur: float = 50.0) -> 
     """Build deterministic test policies with a configured test app API key."""
     return PoliciesConfig(
         currency=CurrencyConfig(base="EUR", exchange_rates_to_base={"EUR": 1.0, "USD": 0.92}),
+        # Zero backoff keeps same-model retry tests fast and deterministic
+        escalation=EscalationConfig(backoff_base_s=0.0),
         budgets=BudgetsConfig(
             **{
                 "global": BudgetLimits(
