@@ -154,6 +154,25 @@ CREATE TABLE IF NOT EXISTS registered_models (
     FOREIGN KEY (provider_id) REFERENCES providers(provider_id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS discovered_models (
+    provider_id TEXT NOT NULL,
+    provider_model TEXT NOT NULL,
+    display_name TEXT,
+    is_chat_capable INTEGER NOT NULL DEFAULT 1,
+    input_token_limit INTEGER,
+    output_token_limit INTEGER,
+    supports_thinking INTEGER,
+    detail_summary TEXT,
+    raw_metadata_json TEXT,
+    review_status TEXT NOT NULL DEFAULT 'new',
+    review_notes TEXT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    still_listed INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (provider_id, provider_model),
+    FOREIGN KEY (provider_id) REFERENCES providers(provider_id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_decisions_created_at ON routing_decisions(created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_app_created ON routing_decisions(app, created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_model_created
@@ -165,6 +184,8 @@ CREATE INDEX IF NOT EXISTS idx_shadow_policy_created
     ON shadow_evaluations(candidate_policy, created_at);
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 CREATE INDEX IF NOT EXISTS idx_registered_models_provider ON registered_models(provider_id);
+CREATE INDEX IF NOT EXISTS idx_discovered_models_provider_status
+    ON discovered_models(provider_id, review_status);
 """
 
 
@@ -1247,3 +1268,262 @@ class TelemetryStore:
         )
         await conn.commit()
         return cursor.rowcount > 0
+
+    async def sync_discovered_models(
+        self,
+        provider_id: str,
+        items: list[dict[str, Any]],
+        registered_provider_models: set[str],
+    ) -> dict[str, int]:
+        """Upsert live discovered models into `discovered_models`, preserving review decisions."""
+        conn = self._require_conn()
+        now = utc_now_iso()
+
+        existing_cur = await conn.execute(
+            "SELECT provider_model, review_status, review_notes FROM discovered_models "
+            "WHERE provider_id = ?",
+            (provider_id,),
+        )
+        existing_rows = {
+            str(r["provider_model"]): {
+                "review_status": str(r["review_status"]),
+                "review_notes": r["review_notes"],
+            }
+            for r in await existing_cur.fetchall()
+        }
+
+        await conn.execute(
+            "UPDATE discovered_models SET still_listed = 0 WHERE provider_id = ?",
+            (provider_id,),
+        )
+
+        seen_now: set[str] = set()
+        for item in items:
+            pm = str(item["provider_model"])
+            seen_now.add(pm)
+            is_chat = 1 if item.get("is_chat_capable", True) else 0
+            supports_thinking = (
+                None
+                if item.get("supports_thinking") is None
+                else (1 if item["supports_thinking"] else 0)
+            )
+            raw_meta = json.dumps(item.get("raw_metadata") or {}, ensure_ascii=False)
+            prev = existing_rows.get(pm)
+
+            if prev is not None:
+                next_status = (
+                    "approved" if pm in registered_provider_models else prev["review_status"]
+                )
+                await conn.execute(
+                    """
+                    UPDATE discovered_models
+                    SET display_name = ?,
+                        is_chat_capable = ?,
+                        input_token_limit = ?,
+                        output_token_limit = ?,
+                        supports_thinking = ?,
+                        detail_summary = ?,
+                        raw_metadata_json = ?,
+                        review_status = ?,
+                        last_seen_at = ?,
+                        still_listed = 1
+                    WHERE provider_id = ? AND provider_model = ?
+                    """,
+                    (
+                        item.get("display_name"),
+                        is_chat,
+                        item.get("input_token_limit"),
+                        item.get("output_token_limit"),
+                        supports_thinking,
+                        item.get("detail_summary"),
+                        raw_meta,
+                        next_status,
+                        now,
+                        provider_id,
+                        pm,
+                    ),
+                )
+            else:
+                init_status = "approved" if pm in registered_provider_models else "new"
+                await conn.execute(
+                    """
+                    INSERT INTO discovered_models (
+                        provider_id, provider_model, display_name, is_chat_capable,
+                        input_token_limit, output_token_limit, supports_thinking,
+                        detail_summary, raw_metadata_json, review_status, review_notes,
+                        first_seen_at, last_seen_at, still_listed
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """,
+                    (
+                        provider_id,
+                        pm,
+                        item.get("display_name"),
+                        is_chat,
+                        item.get("input_token_limit"),
+                        item.get("output_token_limit"),
+                        supports_thinking,
+                        item.get("detail_summary"),
+                        raw_meta,
+                        init_status,
+                        None,
+                        now,
+                        now,
+                    ),
+                )
+
+        await conn.commit()
+
+        summary_cur = await conn.execute(
+            """
+            SELECT
+                SUM(CASE WHEN still_listed = 1 THEN 1 ELSE 0 END) AS total_listed,
+                SUM(CASE WHEN still_listed = 1 AND is_chat_capable = 1 THEN 1 ELSE 0 END)
+                    AS chat_capable_count,
+                SUM(CASE WHEN still_listed = 1 AND is_chat_capable = 0 THEN 1 ELSE 0 END)
+                    AS non_chat_count,
+                SUM(CASE WHEN still_listed = 1 AND is_chat_capable = 1 AND review_status = 'new'
+                    THEN 1 ELSE 0 END) AS new_count,
+                SUM(CASE WHEN still_listed = 1 AND review_status = 'approved' THEN 1 ELSE 0 END)
+                    AS approved_count,
+                SUM(CASE WHEN still_listed = 1 AND review_status = 'dismissed' THEN 1 ELSE 0 END)
+                    AS dismissed_count,
+                SUM(CASE WHEN still_listed = 0 THEN 1 ELSE 0 END) AS removed_count
+            FROM discovered_models
+            WHERE provider_id = ?
+            """,
+            (provider_id,),
+        )
+        srow = await summary_cur.fetchone()
+        assert srow is not None
+        return {
+            "total_listed": int(srow["total_listed"] or 0),
+            "chat_capable_count": int(srow["chat_capable_count"] or 0),
+            "non_chat_count": int(srow["non_chat_count"] or 0),
+            "new_count": int(srow["new_count"] or 0),
+            "approved_count": int(srow["approved_count"] or 0),
+            "dismissed_count": int(srow["dismissed_count"] or 0),
+            "removed_count": int(srow["removed_count"] or 0),
+        }
+
+    def _row_to_discovered_dict(self, r: aiosqlite.Row) -> dict[str, Any]:
+        raw_meta: dict[str, Any] = {}
+        if r["raw_metadata_json"]:
+            try:
+                raw_meta = json.loads(r["raw_metadata_json"])
+            except json.JSONDecodeError:
+                raw_meta = {}
+        return {
+            "provider_id": str(r["provider_id"]),
+            "provider_model": str(r["provider_model"]),
+            "display_name": r["display_name"],
+            "is_chat_capable": bool(r["is_chat_capable"]),
+            "input_token_limit": (
+                int(r["input_token_limit"]) if r["input_token_limit"] is not None else None
+            ),
+            "output_token_limit": (
+                int(r["output_token_limit"]) if r["output_token_limit"] is not None else None
+            ),
+            "supports_thinking": (
+                None if r["supports_thinking"] is None else bool(r["supports_thinking"])
+            ),
+            "detail_summary": r["detail_summary"],
+            "raw_metadata": raw_meta,
+            "review_status": str(r["review_status"]),
+            "review_notes": r["review_notes"],
+            "first_seen_at": str(r["first_seen_at"]),
+            "last_seen_at": str(r["last_seen_at"]),
+            "still_listed": bool(r["still_listed"]),
+        }
+
+    async def list_discovered_models(
+        self,
+        provider_id: str,
+        *,
+        status: str | None = None,
+        include_non_chat: bool = False,
+        only_listed: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Query persisted discovered models for a gateway without calling external APIs."""
+        conn = self._require_conn()
+        clauses = ["provider_id = ?"]
+        params: list[Any] = [provider_id]
+        if only_listed:
+            clauses.append("still_listed = 1")
+        if not include_non_chat:
+            clauses.append("is_chat_capable = 1")
+        if status and status != "all":
+            clauses.append("review_status = ?")
+            params.append(status)
+
+        where_sql = " AND ".join(clauses)
+        cursor = await conn.execute(
+            f"""
+            SELECT * FROM discovered_models
+            WHERE {where_sql}
+            ORDER BY
+                CASE review_status WHEN 'new' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+                provider_model ASC
+            """,
+            tuple(params),
+        )
+        return [self._row_to_discovered_dict(r) for r in await cursor.fetchall()]
+
+    async def get_discovered_model(
+        self, provider_id: str, provider_model: str
+    ) -> dict[str, Any] | None:
+        """Fetch a single discovered model row by `(provider_id, provider_model)`."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "SELECT * FROM discovered_models WHERE provider_id = ? AND provider_model = ?",
+            (provider_id, provider_model),
+        )
+        row = await cursor.fetchone()
+        return self._row_to_discovered_dict(row) if row is not None else None
+
+    async def set_discovered_model_review(
+        self,
+        provider_id: str,
+        provider_model: str,
+        *,
+        review_status: str | None = None,
+        review_notes: str | None = None,
+    ) -> bool:
+        """Update review status/notes on a discovered model row; returns True if found."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            """
+            UPDATE discovered_models
+            SET review_status = COALESCE(?, review_status),
+                review_notes = COALESCE(?, review_notes)
+            WHERE provider_id = ? AND provider_model = ?
+            """,
+            (review_status, review_notes, provider_id, provider_model),
+        )
+        await conn.commit()
+        return cursor.rowcount > 0
+
+    async def get_discovered_counts_by_provider(self) -> dict[str, dict[str, int]]:
+        """Return per-provider counts of new pending, chat-available, and dismissed models."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            """
+            SELECT
+                provider_id,
+                SUM(CASE WHEN still_listed = 1 AND is_chat_capable = 1 AND review_status = 'new'
+                    THEN 1 ELSE 0 END) AS pending_review_count,
+                SUM(CASE WHEN still_listed = 1 AND is_chat_capable = 1
+                    THEN 1 ELSE 0 END) AS chat_available_count,
+                SUM(CASE WHEN still_listed = 1 AND review_status = 'dismissed'
+                    THEN 1 ELSE 0 END) AS dismissed_count
+            FROM discovered_models
+            GROUP BY provider_id
+            """
+        )
+        out: dict[str, dict[str, int]] = {}
+        for r in await cursor.fetchall():
+            out[str(r["provider_id"])] = {
+                "pending_review_count": int(r["pending_review_count"] or 0),
+                "chat_available_count": int(r["chat_available_count"] or 0),
+                "dismissed_count": int(r["dismissed_count"] or 0),
+            }
+        return out

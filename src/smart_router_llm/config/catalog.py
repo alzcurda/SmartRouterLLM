@@ -19,6 +19,7 @@ from smart_router_llm.config.pricing_sync import (
     lookup_model_pricing,
 )
 from smart_router_llm.config.secrets import encrypt_secret, mask_secret_prefix
+from smart_router_llm.dispatcher.health import ModelHealthTracker, classify_probe_error
 from smart_router_llm.providers.base import ProviderError, resolve_auth_headers
 from smart_router_llm.providers.registry import ProviderRegistry
 from smart_router_llm.schemas.config import (
@@ -59,6 +60,59 @@ _DEFAULT_AUTH: dict[str, tuple[Literal["none", "bearer_env", "anthropic_key_env"
 }
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+_NON_CHAT_GEMINI_MARKERS = (
+    "-tts",
+    "-image",
+    "imagen-",
+    "veo-",
+    "lyria",
+    "nano-banana",
+    "embedding",
+    "aqa",
+)
+
+
+def _gemini_native_models_url(endpoint: str) -> str:
+    base = endpoint.rstrip("/")
+    if base.endswith("/openai"):
+        base = base[: -len("/openai")]
+    return f"{base}/models"
+
+
+def _gemini_native_headers(headers: dict[str, str]) -> dict[str, str]:
+    auth = headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        return {"x-goog-api-key": auth[7:].strip()}
+    return dict(headers)
+
+
+def _is_gemini_chat_model(model_id: str, methods: list[str] | None = None) -> bool:
+    if methods is not None and "generateContent" not in methods:
+        return False
+    lowered = model_id.lower()
+    return not any(marker in lowered for marker in _NON_CHAT_GEMINI_MARKERS)
+
+
+def _format_gemini_detail(
+    *,
+    is_chat_capable: bool,
+    methods: list[str] | None,
+    in_lim: int | None,
+    out_lim: int | None,
+    supports_thinking: bool | None,
+) -> str:
+    if not is_chat_capable:
+        if methods:
+            return f"No-chat: {', '.join(methods)}"
+        return "No-chat (especializado)"
+    parts: list[str] = []
+    if in_lim:
+        parts.append(f"{in_lim // 1000}k ctx")
+    if out_lim:
+        parts.append(f"{out_lim // 1000}k out")
+    if supports_thinking:
+        parts.append("thinking")
+    return " · ".join(parts) or "Chat"
 
 
 def _bounded_range(
@@ -118,10 +172,12 @@ class DynamicCatalogManager:
         store: TelemetryStore,
         registry: ModelRegistryConfig,
         http_client: httpx.AsyncClient,
+        health_tracker: ModelHealthTracker | None = None,
     ) -> None:
         self._store = store
         self._registry = registry
         self._http = http_client
+        self._health_tracker = health_tracker
         self._model_provider_map: dict[str, str] = {}
         self._provider_names: dict[str, str] = {}
 
@@ -256,6 +312,7 @@ class DynamicCatalogManager:
                 providers = await self._store.list_providers()
 
         models = await self._store.list_registered_models()
+        disc_counts = await self._store.get_discovered_counts_by_provider()
         counts: dict[str, int] = {}
         for m in models:
             pid = m.get("provider_id")
@@ -271,11 +328,15 @@ class DynamicCatalogManager:
                 cred_ok = bool(p.get("has_encrypted_secret"))
             else:
                 cred_ok = bool(env_var and os.environ.get(str(env_var), "").strip())
+            dc = disc_counts.get(p["provider_id"], {})
             enriched.append(
                 {
                     **p,
                     "credential_configured": cred_ok,
                     "registered_models_count": counts.get(p["provider_id"], 0),
+                    "pending_review_count": dc.get("pending_review_count", 0),
+                    "chat_available_count": dc.get("chat_available_count", 0),
+                    "dismissed_count": dc.get("dismissed_count", 0),
                 }
             )
         return enriched
@@ -362,6 +423,7 @@ class DynamicCatalogManager:
             ["public", "private", "restricted"] if adapter_type == "ollama" else ["public"]
         )
 
+        is_new = existing is None
         saved = await self._store.upsert_provider(
             provider_id=resolved_id,
             name=name.strip(),
@@ -376,6 +438,15 @@ class DynamicCatalogManager:
             is_enabled=is_enabled,
         )
         await self.reload_from_db()
+        if (
+            is_new
+            and is_enabled
+            and adapter_type in {"ollama", "gemini", "openai", "openai_compatible"}
+        ):
+            try:
+                await asyncio.wait_for(self.discover_models(resolved_id), timeout=6.0)
+            except Exception:
+                logger.debug("Descubrimiento inicial omitido para nuevo gateway %s", resolved_id)
         saved.pop("auth_secret_enc", None)
         return saved
 
@@ -386,18 +457,57 @@ class DynamicCatalogManager:
             await self.reload_from_db()
         return deleted
 
-    async def discover_models(self, provider_id: str) -> dict[str, Any]:
-        """Query the live gateway for available models (Ollama /api/tags or OpenAI /models)."""
+    def _registered_models_map(self, provider_id: str) -> dict[str, str]:
+        return {
+            m.provider_model: m.id
+            for m in self._registry.models
+            if self._model_provider_map.get(m.id) == provider_id
+        }
+
+    def _format_discovered_rows(
+        self,
+        provider_id: str,
+        rows: list[dict[str, Any]],
+        registered_by_provider_model: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        formatted: list[dict[str, Any]] = []
+        for row in rows:
+            pm = str(row["provider_model"])
+            raw_meta = row.get("raw_metadata") or {}
+            formatted.append(
+                {
+                    "provider_model": pm,
+                    "suggested_id": compose_model_id(provider_id, pm),
+                    "display_name": row.get("display_name"),
+                    "is_chat_capable": bool(row.get("is_chat_capable", True)),
+                    "input_token_limit": row.get("input_token_limit"),
+                    "output_token_limit": row.get("output_token_limit"),
+                    "supports_thinking": row.get("supports_thinking"),
+                    "detail_summary": row.get("detail_summary"),
+                    "review_status": row.get("review_status", "new"),
+                    "review_notes": row.get("review_notes"),
+                    "first_seen_at": row.get("first_seen_at"),
+                    "last_seen_at": row.get("last_seen_at"),
+                    "still_listed": bool(row.get("still_listed", True)),
+                    "already_registered": pm in registered_by_provider_model,
+                    "registered_model_id": registered_by_provider_model.get(pm),
+                    **{k: v for k, v in raw_meta.items() if v is not None},
+                }
+            )
+        return formatted
+
+    async def discover_models(
+        self,
+        provider_id: str,
+        *,
+        include_non_chat: bool = False,
+    ) -> dict[str, Any]:
+        """Query the live gateway, persist discovery history in SQLite, and return candidates."""
         prov = await self._store.get_provider(provider_id)
         if prov is None:
             raise KeyError(f"Proveedor '{provider_id}' no encontrado.")
 
-        # Scope strictly to this provider_id so two gateways of the same adapter/endpoint
-        # (e.g. two Gemini API keys) remain completely independent.
-        registered_by_provider_model: dict[str, str] = {}
-        for m in self._registry.models:
-            if self._model_provider_map.get(m.id) == provider_id:
-                registered_by_provider_model[m.provider_model] = m.id
+        registered_by_provider_model = self._registered_models_map(provider_id)
 
         auth = AuthConfig(
             type=prov["auth_type"],
@@ -407,7 +517,7 @@ class DynamicCatalogManager:
         )
         headers = resolve_auth_headers(auth)
         endpoint = prov["endpoint"].rstrip("/")
-        discovered: list[dict[str, Any]] = []
+        raw_items: list[dict[str, Any]] = []
 
         if prov["adapter_type"] == "ollama":
             resp = await self._http.get(
@@ -416,41 +526,114 @@ class DynamicCatalogManager:
             resp.raise_for_status()
             for item in resp.json().get("models") or []:
                 tag = str(item.get("name") or "")
+                if not tag:
+                    continue
                 details = item.get("details") or {}
                 size_bytes = int(item.get("size") or 0)
-                discovered.append(
+                size_mb = round(size_bytes / (1024 * 1024), 1)
+                summary = " · ".join(
+                    p
+                    for p in [
+                        f"{size_mb} MB" if size_mb else "",
+                        str(details.get("parameter_size") or ""),
+                        str(details.get("quantization_level") or ""),
+                    ]
+                    if p
+                )
+                raw_items.append(
                     {
                         "provider_model": tag,
-                        "suggested_id": compose_model_id(provider_id, tag),
-                        "size_mb": round(size_bytes / (1024 * 1024), 1),
-                        "family": details.get("family"),
-                        "parameter_size": details.get("parameter_size"),
-                        "quantization": details.get("quantization_level"),
-                        "already_registered": tag in registered_by_provider_model,
-                        "registered_model_id": registered_by_provider_model.get(tag),
+                        "display_name": tag,
+                        "is_chat_capable": True,
+                        "detail_summary": summary or "Ollama local",
+                        "raw_metadata": {
+                            "size_mb": size_mb,
+                            "family": details.get("family"),
+                            "parameter_size": details.get("parameter_size"),
+                            "quantization": details.get("quantization_level"),
+                        },
                     }
                 )
-        elif prov["adapter_type"] in {"gemini", "openai", "openai_compatible"}:
+        elif prov["adapter_type"] == "gemini":
+            native_items: list[dict[str, Any]] | None = None
+            try:
+                nat_resp = await self._http.get(
+                    _gemini_native_models_url(endpoint),
+                    params={"pageSize": 200},
+                    headers=_gemini_native_headers(headers),
+                    timeout=httpx.Timeout(15.0),
+                )
+                if nat_resp.status_code == 200:
+                    payload = nat_resp.json()
+                    if isinstance(payload, dict) and isinstance(payload.get("models"), list):
+                        native_items = payload["models"]
+            except Exception:
+                native_items = None
+
+            if native_items is not None:
+                for item in native_items:
+                    raw_name = str(item.get("name") or "")
+                    clean_id = raw_name.removeprefix("models/")
+                    if not clean_id:
+                        continue
+                    methods = [str(m) for m in (item.get("supportedGenerationMethods") or [])]
+                    is_chat = _is_gemini_chat_model(clean_id, methods)
+                    in_lim = item.get("inputTokenLimit")
+                    out_lim = item.get("outputTokenLimit")
+                    supports_thinking = bool(item["thinking"]) if "thinking" in item else None
+                    raw_items.append(
+                        {
+                            "provider_model": clean_id,
+                            "display_name": item.get("displayName"),
+                            "is_chat_capable": is_chat,
+                            "input_token_limit": int(in_lim) if in_lim else None,
+                            "output_token_limit": int(out_lim) if out_lim else None,
+                            "supports_thinking": supports_thinking,
+                            "detail_summary": _format_gemini_detail(
+                                is_chat_capable=is_chat,
+                                methods=methods,
+                                in_lim=int(in_lim) if in_lim else None,
+                                out_lim=int(out_lim) if out_lim else None,
+                                supports_thinking=supports_thinking,
+                            ),
+                            "raw_metadata": {"owned_by": "google"},
+                        }
+                    )
+            else:
+                resp = await self._http.get(
+                    f"{endpoint}/models", headers=headers, timeout=httpx.Timeout(20.0)
+                )
+                resp.raise_for_status()
+                for item in resp.json().get("data") or []:
+                    clean_id = str(item.get("id") or "").removeprefix("models/")
+                    if not clean_id:
+                        continue
+                    is_chat = _is_gemini_chat_model(clean_id)
+                    raw_items.append(
+                        {
+                            "provider_model": clean_id,
+                            "is_chat_capable": is_chat,
+                            "detail_summary": "google" if is_chat else "No-chat (especializado)",
+                            "raw_metadata": {"owned_by": item.get("owned_by")},
+                        }
+                    )
+        elif prov["adapter_type"] in {"openai", "openai_compatible"}:
             resp = await self._http.get(
                 f"{endpoint}/models", headers=headers, timeout=httpx.Timeout(20.0)
             )
             resp.raise_for_status()
-            raw_items = resp.json().get("data") or []
-            for item in raw_items:
-                raw_id = str(item.get("id") or "")
-                clean_id = raw_id.removeprefix("models/")
+            for item in resp.json().get("data") or []:
+                clean_id = str(item.get("id") or "").removeprefix("models/")
                 if not clean_id:
                     continue
-                discovered.append(
+                raw_items.append(
                     {
                         "provider_model": clean_id,
-                        "suggested_id": compose_model_id(provider_id, clean_id),
-                        "owned_by": item.get("owned_by"),
-                        "already_registered": clean_id in registered_by_provider_model,
-                        "registered_model_id": registered_by_provider_model.get(clean_id),
+                        "is_chat_capable": True,
+                        "detail_summary": str(item.get("owned_by") or "-"),
+                        "raw_metadata": {"owned_by": item.get("owned_by")},
                     }
                 )
-            discovered.sort(key=lambda x: str(x["provider_model"]))
         else:
             return {
                 "provider_id": provider_id,
@@ -460,14 +643,89 @@ class DynamicCatalogManager:
                 "message": "Este adaptador requiere alta manual del nombre del modelo.",
             }
 
-        await self._store.update_provider_discovery_count(provider_id, len(discovered))
+        counts = await self._store.sync_discovered_models(
+            provider_id,
+            raw_items,
+            set(registered_by_provider_model.keys()),
+        )
+        await self._store.update_provider_discovery_count(provider_id, counts["chat_capable_count"])
+        rows = await self._store.list_discovered_models(
+            provider_id,
+            include_non_chat=include_non_chat,
+            only_listed=True,
+        )
+        formatted = self._format_discovered_rows(provider_id, rows, registered_by_provider_model)
         return {
             "provider_id": provider_id,
             "adapter_type": prov["adapter_type"],
             "supports_discovery": True,
-            "count": len(discovered),
-            "models": discovered,
+            "count": len(formatted),
+            "chat_capable_count": counts["chat_capable_count"],
+            "non_chat_count": counts["non_chat_count"],
+            "new_count": counts["new_count"],
+            "dismissed_count": counts["dismissed_count"],
+            "models": formatted,
         }
+
+    async def list_discovered_history(
+        self,
+        provider_id: str,
+        *,
+        status: str | None = None,
+        include_non_chat: bool = False,
+        only_listed: bool = True,
+    ) -> dict[str, Any]:
+        """Return persisted discovered models from SQLite without external API calls."""
+        prov = await self._store.get_provider(provider_id)
+        if prov is None:
+            raise KeyError(f"Proveedor '{provider_id}' no encontrado.")
+
+        registered_by_provider_model = self._registered_models_map(provider_id)
+        rows = await self._store.list_discovered_models(
+            provider_id,
+            status=status,
+            include_non_chat=include_non_chat,
+            only_listed=only_listed,
+        )
+        formatted = self._format_discovered_rows(provider_id, rows, registered_by_provider_model)
+        counts = (await self._store.get_discovered_counts_by_provider()).get(provider_id, {})
+        return {
+            "provider_id": provider_id,
+            "adapter_type": prov["adapter_type"],
+            "supports_discovery": prov["adapter_type"]
+            in {"ollama", "gemini", "openai", "openai_compatible"},
+            "count": len(formatted),
+            "new_count": counts.get("pending_review_count", 0),
+            "chat_available_count": counts.get("chat_available_count", 0),
+            "dismissed_count": counts.get("dismissed_count", 0),
+            "models": formatted,
+        }
+
+    async def review_discovered_models(
+        self,
+        provider_id: str,
+        items: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Batch-update review status/notes on discovered models for `provider_id`."""
+        prov = await self._store.get_provider(provider_id)
+        if prov is None:
+            raise KeyError(f"Proveedor '{provider_id}' no encontrado.")
+
+        updated = 0
+        missing: list[str] = []
+        for item in items:
+            pm = str(item["provider_model"]).strip()
+            ok = await self._store.set_discovered_model_review(
+                provider_id,
+                pm,
+                review_status=item.get("review_status"),
+                review_notes=item.get("review_notes"),
+            )
+            if ok:
+                updated += 1
+            else:
+                missing.append(pm)
+        return {"provider_id": provider_id, "updated": updated, "missing": missing}
 
     async def pull_ollama_model(self, provider_id: str, model_tag: str) -> dict[str, Any]:
         """Trigger Ollama /api/pull on an Ollama provider gateway."""
@@ -536,6 +794,16 @@ class DynamicCatalogManager:
             )
         )
 
+        disc = await self._store.get_discovered_model(provider_id, provider_model.strip())
+        resolved_max_ctx = (
+            max_context_tokens
+            or (int(disc["input_token_limit"]) if disc and disc.get("input_token_limit") else None)
+            or (32768 if is_local else 128000)
+        )
+        resolved_max_out = (
+            int(disc["output_token_limit"]) if disc and disc.get("output_token_limit") else None
+        ) or (4096 if is_local else 8192)
+
         entry = ModelEntry(
             id=resolved_id,
             enabled=enabled,
@@ -558,8 +826,8 @@ class DynamicCatalogManager:
             ),
             privacy=PrivacyConfig(allowed_levels=resolved_priv),
             capabilities=CapabilitiesConfig(
-                max_context_tokens=max_context_tokens or (32768 if is_local else 128000),
-                max_output_tokens=4096 if is_local else 8192,
+                max_context_tokens=resolved_max_ctx,
+                max_output_tokens=resolved_max_out,
                 json_mode=True,
                 strict_json_schema=True,
                 tool_calling=True,
@@ -603,6 +871,11 @@ class DynamicCatalogManager:
             enabled=entry.enabled,
             config_dict=entry.model_dump(mode="json"),
         )
+        await self._store.set_discovered_model_review(
+            provider_id,
+            entry.provider_model,
+            review_status="approved",
+        )
         await self.reload_from_db()
         return entry
 
@@ -644,6 +917,12 @@ class DynamicCatalogManager:
 
         if enabled is not None:
             updated.enabled = enabled
+            if enabled:
+                updated.health.status = "unknown"
+                updated.health.last_error = None
+                updated.health.last_http_status = None
+                if self._health_tracker is not None:
+                    self._health_tracker.clear(model_id)
 
         if cost_type is not None:
             updated.cost.type = cost_type
@@ -730,10 +1009,52 @@ class DynamicCatalogManager:
 
     async def delete_model(self, model_id: str) -> bool:
         """Remove a model from SQLite and hot-reload."""
+        existing = self._registry.get_model(model_id)
+        pid = self._model_provider_map.get(model_id)
         deleted = await self._store.delete_registered_model(model_id)
         if deleted:
+            if existing is not None and pid is not None:
+                disc = await self._store.get_discovered_model(pid, existing.provider_model)
+                if disc is not None:
+                    note = None if disc.get("review_notes") else "Eliminado del registro"
+                    await self._store.set_discovered_model_review(
+                        pid,
+                        existing.provider_model,
+                        review_status="dismissed",
+                        review_notes=note,
+                    )
+            if self._health_tracker is not None:
+                self._health_tracker.clear(model_id)
             await self.reload_from_db()
         return deleted
+
+    async def mark_model_permanently_unavailable(self, model_id: str, reason: str) -> None:
+        """Auto-disable a model in SQLite after a permanent upstream error (e.g. HTTP 404)."""
+        existing = self._registry.get_model(model_id)
+        if existing is None:
+            return
+        now_iso = datetime.now(UTC).isoformat()
+        updated = existing.model_copy(deep=True)
+        updated.enabled = False
+        updated.health.status = "unavailable"
+        updated.health.last_checked_at = now_iso
+        updated.health.last_error = reason[:300]
+        updated.health.last_http_status = 404
+        pid = self._model_provider_map.get(model_id)
+        await self._store.upsert_registered_model(
+            model_id=updated.id,
+            provider_id=pid,
+            enabled=False,
+            config_dict=updated.model_dump(mode="json"),
+        )
+        if pid is not None:
+            await self._store.set_discovered_model_review(
+                pid,
+                existing.provider_model,
+                review_status="dismissed",
+                review_notes=f"Auto-deshabilitado (404): {reason[:160]}",
+            )
+        await self.reload_from_db()
 
     async def sync_pricing(
         self,
@@ -847,20 +1168,53 @@ class DynamicCatalogManager:
         probe_req = ChatCompletionRequest(
             model=model.id,
             messages=[ChatMessage(role="user", content=probe_prompt)],
-            max_tokens=96,
+            max_tokens=96 if model.provider == "ollama" else 256,
             temperature=0.0,
         )
+        now_iso = datetime.now(UTC).isoformat()
         try:
             if model.provider == "ollama":
                 res = await adapter.complete(model, probe_req)
             else:
-                res = await adapter.complete_with_stream_timing(model, probe_req)
+                res = await adapter.complete_with_stream_timing(
+                    model,
+                    probe_req,
+                    timeout_override_s=min(model.limits.timeout_s, 25.0),
+                    reasoning_effort="low",
+                )
         except ProviderError as exc:
+            health_status, auto_disable = classify_probe_error(exc)
+            updated = model.model_copy(deep=True)
+            updated.health.status = health_status
+            updated.health.last_checked_at = now_iso
+            updated.health.last_error = str(exc)[:300]
+            updated.health.last_http_status = exc.http_status
+            if auto_disable:
+                updated.enabled = False
+                if self._health_tracker is not None:
+                    self._health_tracker.record_failure(model_id, exc)
+            pid = self._model_provider_map.get(model_id)
+            await self._store.upsert_registered_model(
+                model_id=updated.id,
+                provider_id=pid,
+                enabled=updated.enabled,
+                config_dict=updated.model_dump(mode="json"),
+            )
+            if auto_disable and pid is not None:
+                await self._store.set_discovered_model_review(
+                    pid,
+                    model.provider_model,
+                    review_status="dismissed",
+                    review_notes=f"Probe {health_status}: {str(exc)[:160]}",
+                )
+            await self.reload_from_db()
             return {
                 "model_id": model_id,
                 "ok": False,
                 "error": str(exc),
                 "http_status": exc.http_status,
+                "health_status": health_status,
+                "auto_disabled": auto_disable,
             }
 
         measured_prefill: float | None = None
@@ -904,17 +1258,25 @@ class DynamicCatalogManager:
 
         if perf_updated:
             updated.performance.verification_status = VerificationStatus.MEASURED
-            await self._store.upsert_registered_model(
-                model_id=updated.id,
-                provider_id=self._model_provider_map.get(model_id),
-                enabled=updated.enabled,
-                config_dict=updated.model_dump(mode="json"),
-            )
-            await self.reload_from_db()
+        updated.health.status = "healthy"
+        updated.health.last_checked_at = now_iso
+        updated.health.last_error = None
+        updated.health.last_http_status = 200
+        if self._health_tracker is not None:
+            self._health_tracker.record_success(model_id)
+
+        await self._store.upsert_registered_model(
+            model_id=updated.id,
+            provider_id=self._model_provider_map.get(model_id),
+            enabled=updated.enabled,
+            config_dict=updated.model_dump(mode="json"),
+        )
+        await self.reload_from_db()
 
         return {
             "model_id": model_id,
             "ok": True,
+            "health_status": "healthy",
             "reply_preview": (res.content or "").strip()[:120],
             "total_ms": res.total_ms,
             "ttft_ms": res.ttft_ms,

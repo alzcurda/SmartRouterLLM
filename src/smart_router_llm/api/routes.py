@@ -30,6 +30,7 @@ from smart_router_llm.config.catalog import (
 )
 from smart_router_llm.config.pricing_sync import PricingCatalogUnavailableError
 from smart_router_llm.dispatcher.executor import RequestDispatcher, RoutingExecutionError
+from smart_router_llm.dispatcher.health import ModelHealthTracker
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.learning.calibrator import EmpiricalCalibrator
 from smart_router_llm.learning.classifier import train_routing_artifact
@@ -154,6 +155,33 @@ class PullOllamaModelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model_tag: str = Field(min_length=1, max_length=128)
+
+
+class ReviewDiscoveredModelRequest(BaseModel):
+    """Payload for PATCH /v1/router/providers/{provider_id}/discovered/{provider_model}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    review_status: Literal["new", "approved", "dismissed"] | None = None
+    review_notes: str | None = Field(default=None, max_length=500)
+
+
+class BatchReviewDiscoveredItem(BaseModel):
+    """Single item in POST /v1/router/providers/{provider_id}/discovered/review."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_model: str = Field(min_length=1, max_length=160)
+    review_status: Literal["new", "approved", "dismissed"] | None = None
+    review_notes: str | None = Field(default=None, max_length=500)
+
+
+class BatchReviewDiscoveredRequest(BaseModel):
+    """Batch review payload for discovered models."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[BatchReviewDiscoveredItem] = Field(min_length=1, max_length=500)
 
 
 class RegisterModelRequest(BaseModel):
@@ -516,6 +544,41 @@ async def router_alerts(
             }
         )
 
+    disc_counts = await store.get_discovered_counts_by_provider()
+    pending_parts = [
+        f"{pid}: {c['pending_review_count']}"
+        for pid, c in sorted(disc_counts.items())
+        if c.get("pending_review_count", 0) > 0
+    ]
+    if pending_parts:
+        alerts.append(
+            {
+                "code": "pending_discovered_models",
+                "severity": "info",
+                "message": "Modelos nuevos por evaluar en Bandeja ("
+                + ", ".join(pending_parts)
+                + ").",
+            }
+        )
+
+    health_tracker: ModelHealthTracker | None = getattr(
+        http_request.app.state, "health_tracker", None
+    )
+    if health_tracker is not None:
+        for mid, info in sorted(health_tracker.snapshot().items()):
+            rem = info.get("remaining_s", 0.0)
+            rem_txt = "permanente" if rem < 0 else f"{rem:.0f} s"
+            alerts.append(
+                {
+                    "code": "model_circuit_breaker",
+                    "severity": "warning",
+                    "message": (
+                        f"Modelo '{mid}' en pausa ({info.get('state')}, {rem_txt}): "
+                        f"{info.get('reason')}"
+                    ),
+                }
+            )
+
     return {"count": len(alerts), "alerts": alerts}
 
 
@@ -543,6 +606,10 @@ async def router_models_detail(
     """Return detailed model registry metadata for the dashboard."""
     registry: ModelRegistryConfig = http_request.app.state.registry
     catalog: DynamicCatalogManager = http_request.app.state.catalog
+    health_tracker: ModelHealthTracker | None = getattr(
+        http_request.app.state, "health_tracker", None
+    )
+    cb_snapshot = health_tracker.snapshot() if health_tracker is not None else {}
     items = []
     for m in registry.models:
         unverified_fields = m.unverified_fields
@@ -578,6 +645,11 @@ async def router_models_detail(
                 "quality_status": str(m.quality_profile.verification_status),
                 "timeout_s": m.limits.timeout_s,
                 "requests_per_minute": m.limits.requests_per_minute,
+                "health_status": m.health.status,
+                "health_last_checked_at": m.health.last_checked_at,
+                "health_last_error": m.health.last_error,
+                "health_last_http_status": m.health.last_http_status,
+                "cooldown": cb_snapshot.get(m.id),
                 "has_unverified_data": m.has_unverified_data,
                 "unverified_fields": unverified_fields,
                 "unverified_summary_es": _unverified_summary_es(unverified_fields),
@@ -649,12 +721,13 @@ async def delete_provider(
 async def discover_provider_models(
     provider_id: str,
     http_request: Request,
+    include_non_chat: bool = False,
     _admin: AuthenticatedApp = Depends(require_admin_app),
 ) -> dict[str, Any]:
-    """Discover available models live from a configured API Gateway."""
+    """Discover available models live from a configured API Gateway and persist history."""
     catalog: DynamicCatalogManager = http_request.app.state.catalog
     try:
-        return await catalog.discover_models(provider_id)
+        return await catalog.discover_models(provider_id, include_non_chat=include_non_chat)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ProviderError as exc:
@@ -664,6 +737,82 @@ async def discover_provider_models(
             status_code=502,
             detail=f"Error descubriendo modelos en '{provider_id}': {exc}",
         ) from exc
+
+
+@router.get("/v1/router/providers/{provider_id}/discovered")
+async def list_provider_discovered_history(
+    provider_id: str,
+    http_request: Request,
+    status: Literal["all", "new", "approved", "dismissed"] = "all",
+    include_non_chat: bool = False,
+    only_listed: bool = True,
+    _auth_app: AuthenticatedApp = Depends(require_authenticated_app),
+) -> dict[str, Any]:
+    """List persisted discovered model history from SQLite without external API calls."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    try:
+        return await catalog.list_discovered_history(
+            provider_id,
+            status=status,
+            include_non_chat=include_non_chat,
+            only_listed=only_listed,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/v1/router/providers/{provider_id}/discovered/review")
+async def batch_review_discovered_models(
+    provider_id: str,
+    body: BatchReviewDiscoveredRequest,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Batch-update review_status and notes on discovered models (admin only)."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    try:
+        return await catalog.review_discovered_models(
+            provider_id,
+            [item.model_dump() for item in body.items],
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.patch("/v1/router/providers/{provider_id}/discovered/{provider_model:path}")
+async def review_single_discovered_model(
+    provider_id: str,
+    provider_model: str,
+    body: ReviewDiscoveredModelRequest,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Update review_status/notes for a single discovered model in SQLite (admin only)."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    try:
+        res = await catalog.review_discovered_models(
+            provider_id,
+            [
+                {
+                    "provider_model": provider_model,
+                    "review_status": body.review_status,
+                    "review_notes": body.review_notes,
+                }
+            ],
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if res["updated"] == 0:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Modelo descubierto '{provider_model}' no encontrado en '{provider_id}'.",
+        )
+    return {
+        "provider_id": provider_id,
+        "provider_model": provider_model,
+        "review_status": body.review_status,
+        "review_notes": body.review_notes,
+    }
 
 
 @router.post("/v1/router/providers/{provider_id}/ollama/pull")
