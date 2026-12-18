@@ -57,7 +57,8 @@ class ProviderHTTPError(ProviderError):
     """Upstream provider returned a non-2xx HTTP status."""
 
     def __init__(self, message: str, http_status: int) -> None:
-        retryable = http_status >= 500 or http_status in {408, 429}
+        # 404 means this specific model ID is gone/retired -> fall back to another candidate
+        retryable = http_status >= 500 or http_status in {404, 408, 429}
         super().__init__(
             message,
             error_code="provider_error",
@@ -142,6 +143,10 @@ class ProviderAdapter(ABC):
         self,
         model: ModelEntry,
         request: ChatCompletionRequest,
+        *,
+        timeout_override_s: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> ProviderResult:
         """Execute a completion measuring TTFT and decode speed via streaming when supported."""
+        del timeout_override_s, reasoning_effort
         return await self.complete(model, request)

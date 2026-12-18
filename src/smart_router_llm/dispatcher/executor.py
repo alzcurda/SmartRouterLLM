@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
+from smart_router_llm.dispatcher.health import ModelHealthTracker
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler, QueueFullError
 from smart_router_llm.dispatcher.rate_limit import (
+    LocalRateLimitError,
     ModelRateLimiter,
     backoff_delay_s,
     should_retry_same_model,
@@ -80,6 +82,8 @@ def _status_for_rejections(plan: RoutingPlan, registry: ModelRegistryConfig) -> 
         return 403
     if "budget" in rules or "quota" in rules:
         return 429
+    if "unhealthy" in rules:
+        return 503
     return 422
 
 
@@ -96,6 +100,8 @@ class RequestDispatcher:
         scheduler: ModelAwareScheduler | None = None,
         validator: ResponseValidator | None = None,
         rate_limiter: ModelRateLimiter | None = None,
+        health_tracker: ModelHealthTracker | None = None,
+        on_permanent_unavailable: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._registry = registry
         self._policies = policies
@@ -105,6 +111,8 @@ class RequestDispatcher:
         self._scheduler = scheduler or ModelAwareScheduler(policies.queue)
         self._validator = validator or ResponseValidator()
         self._rate_limiter = rate_limiter or ModelRateLimiter()
+        self._health_tracker = health_tracker
+        self._on_permanent_unavailable = on_permanent_unavailable
 
     @property
     def rate_limiter(self) -> ModelRateLimiter:
@@ -261,6 +269,10 @@ class RequestDispatcher:
                 attempt_ms = int(round((time.perf_counter() - attempt_t0) * 1000.0))
                 last_error_msg = str(exc)
                 last_http_status = exc.http_status or 502
+                if self._health_tracker is not None and not isinstance(exc, LocalRateLimitError):
+                    action = self._health_tracker.record_failure(model.id, exc)
+                    if action == "permanent" and self._on_permanent_unavailable is not None:
+                        await self._on_permanent_unavailable(model.id, last_error_msg[:300])
                 await self._store.save_attempt(
                     AttemptRecord(
                         attempt_id=attempt_id,
@@ -290,6 +302,9 @@ class RequestDispatcher:
                     )
                     continue
                 break
+
+            if self._health_tracker is not None:
+                self._health_tracker.record_success(model.id)
 
             attempt_cost = calculate_cost_eur(
                 model=model,
@@ -590,9 +605,19 @@ class RequestDispatcher:
                 ):
                     async for chunk in adapter.stream(model, request, completion_id):
                         yield chunk
+                if self._health_tracker is not None:
+                    self._health_tracker.record_success(model.id)
             except (ProviderError, QueueFullError) as exc:
                 status = "failed"
                 error_msg = str(exc)
+                if (
+                    isinstance(exc, ProviderError)
+                    and not isinstance(exc, LocalRateLimitError)
+                    and self._health_tracker is not None
+                ):
+                    action = self._health_tracker.record_failure(model.id, exc)
+                    if action == "permanent" and self._on_permanent_unavailable is not None:
+                        await self._on_permanent_unavailable(model.id, error_msg[:300])
                 raise
             finally:
                 total_ms = int(round((time.perf_counter() - started) * 1000.0))

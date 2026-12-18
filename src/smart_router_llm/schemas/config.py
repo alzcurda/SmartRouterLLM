@@ -150,6 +150,17 @@ class LimitsConfig(BaseModel):
     timeout_s: float = Field(default=120.0, gt=0.0)
 
 
+class ModelHealthConfig(BaseModel):
+    """Persisted operational health status updated by probes and permanent errors."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["unknown", "healthy", "degraded", "unavailable", "no_quota"] = "unknown"
+    last_checked_at: str | None = None
+    last_error: str | None = None
+    last_http_status: int | None = None
+
+
 _DEFAULT_PROVIDER_ENDPOINTS: dict[str, str] = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "openai": "https://api.openai.com/v1",
@@ -184,6 +195,7 @@ class ModelEntry(BaseModel):
     performance: PerformanceConfig
     quality_profile: QualityProfileConfig = Field(default_factory=QualityProfileConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
+    health: ModelHealthConfig = Field(default_factory=ModelHealthConfig)
 
     @model_validator(mode="after")
     def _apply_provider_and_privacy_defaults(self) -> ModelEntry:
@@ -368,6 +380,11 @@ class EscalationConfig(BaseModel):
     retry_same_model_on_status: list[int] = Field(default_factory=lambda: [429, 503])
     # Max seconds to wait for a free local requests_per_minute slot before falling back
     rate_limit_max_wait_s: float = Field(default=5.0, ge=0.0)
+    # In-memory circuit breaker for runtime 404/quota/transient failures
+    circuit_breaker_enabled: bool = True
+    transient_failure_threshold: int = Field(default=2, ge=1)
+    transient_cooldown_s: float = Field(default=60.0, ge=0.0)
+    quota_cooldown_s: float = Field(default=600.0, ge=0.0)
 
 
 class BudgetLimits(BaseModel):

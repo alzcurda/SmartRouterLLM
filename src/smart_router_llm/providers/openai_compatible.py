@@ -22,6 +22,20 @@ from smart_router_llm.schemas.config import ModelEntry
 from smart_router_llm.schemas.openai import ChatCompletionRequest
 
 
+def _format_timeout_error(
+    model_id: str,
+    exc: httpx.TimeoutException,
+    timeout_s: float,
+    *,
+    stream: bool = False,
+) -> str:
+    """Format a descriptive timeout message even when `str(exc)` is empty (e.g. ReadTimeout)."""
+    scope = "en stream de proveedor" if stream else "llamando a proveedor"
+    detail = str(exc).strip()
+    suffix = f": {detail}" if detail else ""
+    return f"Timeout ({type(exc).__name__} tras {timeout_s:g}s) {scope} '{model_id}'{suffix}"
+
+
 class OpenAICompatibleAdapter(ProviderAdapter):
     """Thin async adapter for OpenAI `/chat/completions`-compatible endpoints (incl. Gemini API)."""
 
@@ -58,6 +72,8 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         self,
         model: ModelEntry,
         request: ChatCompletionRequest,
+        *,
+        timeout_override_s: float | None = None,
     ) -> ProviderResult:
         url = f"{model.resolved_endpoint.rstrip('/')}/chat/completions"
         headers = {
@@ -65,6 +81,9 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             **resolve_auth_headers(model.resolved_auth),
         }
         payload = self._build_payload(model, request, stream=False)
+        effective_timeout = (
+            timeout_override_s if timeout_override_s is not None else model.limits.timeout_s
+        )
 
         started = time.perf_counter()
         try:
@@ -72,10 +91,12 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                 url,
                 json=payload,
                 headers=headers,
-                timeout=httpx.Timeout(model.limits.timeout_s, connect=15.0),
+                timeout=httpx.Timeout(effective_timeout, connect=15.0),
             )
         except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError(f"Timeout llamando a proveedor '{model.id}': {exc}") from exc
+            raise ProviderTimeoutError(
+                _format_timeout_error(model.id, exc, effective_timeout)
+            ) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"Error de red llamando a proveedor '{model.id}': {exc}") from exc
 
@@ -135,8 +156,10 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                 timeout=httpx.Timeout(model.limits.timeout_s, connect=15.0),
             ) as response:
                 if response.status_code == 429:
+                    body = (await response.aread()).decode("utf-8", errors="replace")
+                    suffix = f": {body[:300]}" if body.strip() else ""
                     raise ProviderRateLimitError(
-                        f"Proveedor '{model.id}' devolvió HTTP 429 en streaming."
+                        f"Proveedor '{model.id}' devolvió HTTP 429 en streaming{suffix}"
                     )
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", errors="replace")
@@ -153,7 +176,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                         yield f"{line}\n\n"
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError(
-                f"Timeout en stream de proveedor '{model.id}': {exc}"
+                _format_timeout_error(model.id, exc, model.limits.timeout_s, stream=True)
             ) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"Error de red en stream de proveedor '{model.id}': {exc}") from exc
@@ -162,6 +185,9 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         self,
         model: ModelEntry,
         request: ChatCompletionRequest,
+        *,
+        timeout_override_s: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> ProviderResult:
         """Stream a probe request via SSE to measure real TTFT and decode tok/s on cloud APIs."""
         url = f"{model.resolved_endpoint.rstrip('/')}/chat/completions"
@@ -169,11 +195,21 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             "Content-Type": "application/json",
             **resolve_auth_headers(model.resolved_auth),
         }
+        effective_timeout = (
+            timeout_override_s if timeout_override_s is not None else model.limits.timeout_s
+        )
+        attempts: list[tuple[bool, str | None]] = (
+            [(True, reasoning_effort), (True, None), (False, None)]
+            if reasoning_effort
+            else [(True, None), (False, None)]
+        )
 
-        for include_usage in (True, False):
+        for idx, (include_usage, effort) in enumerate(attempts):
             payload = self._build_payload(model, request, stream=True)
             if include_usage:
                 payload["stream_options"] = {"include_usage": True}
+            if effort:
+                payload["reasoning_effort"] = effort
 
             started = time.perf_counter()
             first_token_at: float | None = None
@@ -189,15 +225,18 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                     url,
                     json=payload,
                     headers=headers,
-                    timeout=httpx.Timeout(model.limits.timeout_s, connect=15.0),
+                    timeout=httpx.Timeout(effective_timeout, connect=15.0),
                 ) as response:
-                    if response.status_code == 400 and include_usage:
-                        # Some OpenAI-compatible servers reject `stream_options`; retry without it
+                    if response.status_code == 400 and idx + 1 < len(attempts):
+                        # Retry without optional parameters (`reasoning_effort` / `stream_options`)
                         await response.aread()
                         continue
                     if response.status_code == 429:
+                        body = (await response.aread()).decode("utf-8", errors="replace")
+                        suffix = f": {body[:300]}" if body.strip() else ""
                         raise ProviderRateLimitError(
-                            f"Proveedor '{model.id}' devolvió límite de tasa/cuota (HTTP 429)."
+                            f"Proveedor '{model.id}' devolvió límite de tasa/cuota "
+                            f"(HTTP 429){suffix}"
                         )
                     if response.status_code >= 400:
                         body = (await response.aread()).decode("utf-8", errors="replace")
@@ -244,7 +283,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                                 finish_reason = str(choice0["finish_reason"])
             except httpx.TimeoutException as exc:
                 raise ProviderTimeoutError(
-                    f"Timeout llamando a proveedor '{model.id}': {exc}"
+                    _format_timeout_error(model.id, exc, effective_timeout)
                 ) from exc
             except httpx.HTTPError as exc:
                 raise ProviderError(
@@ -254,8 +293,13 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             ended = time.perf_counter()
             full_text = "".join(chunks)
             if not full_text:
-                # Endpoint did not emit SSE text chunks; fall back cleanly to non-streaming complete
-                return await self.complete(model, request)
+                remaining = effective_timeout - (ended - started)
+                if remaining > 3.0:
+                    return await self.complete(model, request, timeout_override_s=remaining)
+                raise ProviderError(
+                    f"Proveedor '{model.id}' no devolvió contenido en streaming "
+                    f"({ended - started:.1f}s)."
+                )
 
             total_ms = max(1, int(round((ended - started) * 1000.0)))
             ttft_ms = (

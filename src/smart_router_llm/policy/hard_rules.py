@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from smart_router_llm.dispatcher.health import ModelHealthTracker
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.estimator.cost_latency import CostLatencyEstimator
 from smart_router_llm.ledger.budget import BudgetLedger, BudgetSnapshot
@@ -25,10 +26,12 @@ class HardRulesFilter:
         estimator: CostLatencyEstimator,
         budget_ledger: BudgetLedger,
         scheduler: ModelAwareScheduler | None = None,
+        health_tracker: ModelHealthTracker | None = None,
     ) -> None:
         self._estimator = estimator
         self._budget_ledger = budget_ledger
         self._scheduler = scheduler
+        self._health_tracker = health_tracker
 
     def filter(
         self,
@@ -81,6 +84,20 @@ class HardRulesFilter:
                 rule="disabled",
                 reason="Modelo deshabilitado en el registro YAML.",
             )
+
+        if self._health_tracker is not None:
+            blocked, block_reason, remaining_s = self._health_tracker.is_blocked(model.id)
+            if blocked:
+                suffix = (
+                    " (marcado no disponible)."
+                    if remaining_s < 0
+                    else f" (enfriamiento restante: {remaining_s:.0f} s)."
+                )
+                return RejectedCandidate(
+                    model_id=model.id,
+                    rule="unhealthy",
+                    reason=f"{block_reason or 'Modelo temporalmente bloqueado'}{suffix}",
+                )
 
         # 1. Privacy — NEVER negotiable
         if resolved_privacy not in model.allowed_privacy_levels:

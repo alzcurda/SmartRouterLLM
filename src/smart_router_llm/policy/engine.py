@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 from smart_router_llm.analyzer.request_analyzer import RequestAnalyzer
+from smart_router_llm.dispatcher.health import ModelHealthTracker
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.estimator.cost_latency import CostLatencyEstimator
 from smart_router_llm.ledger.budget import BudgetLedger
@@ -146,6 +147,7 @@ class PolicyEngine:
         quota_tracker: QuotaTracker | None = None,
         scheduler: ModelAwareScheduler | None = None,
         scorer: Scorer | None = None,
+        health_tracker: ModelHealthTracker | None = None,
     ) -> None:
         self._registry = registry
         self._policies = policies
@@ -153,7 +155,12 @@ class PolicyEngine:
         self._quota_tracker = quota_tracker
         self._analyzer = RequestAnalyzer(policies.heuristics)
         self._estimator = CostLatencyEstimator(policies.currency)
-        self._hard_rules = HardRulesFilter(self._estimator, budget_ledger, scheduler=scheduler)
+        self._hard_rules = HardRulesFilter(
+            self._estimator,
+            budget_ledger,
+            scheduler=scheduler,
+            health_tracker=health_tracker,
+        )
         self._scorer = scorer or HeuristicScorer(policies)
 
     async def plan(

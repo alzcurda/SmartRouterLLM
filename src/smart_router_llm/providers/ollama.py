@@ -147,7 +147,12 @@ class OllamaAdapter(ProviderAdapter):
                 timeout=httpx.Timeout(model.limits.timeout_s, connect=15.0),
             )
         except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError(f"Timeout llamando a Ollama ({model.id}): {exc}") from exc
+            detail = str(exc).strip()
+            suffix = f": {detail}" if detail else ""
+            raise ProviderTimeoutError(
+                f"Timeout ({type(exc).__name__} tras {model.limits.timeout_s:g}s) "
+                f"llamando a Ollama ({model.id}){suffix}"
+            ) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"Error de red llamando a Ollama ({model.id}): {exc}") from exc
 
@@ -239,6 +244,11 @@ class OllamaAdapter(ProviderAdapter):
                         break
             yield "data: [DONE]\n\n"
         except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError(f"Timeout en stream de Ollama ({model.id}): {exc}") from exc
+            detail = str(exc).strip()
+            suffix = f": {detail}" if detail else ""
+            raise ProviderTimeoutError(
+                f"Timeout ({type(exc).__name__} tras {model.limits.timeout_s:g}s) "
+                f"en stream de Ollama ({model.id}){suffix}"
+            ) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"Error de red en stream de Ollama ({model.id}): {exc}") from exc

@@ -14,6 +14,10 @@ from smart_router_llm.schemas.config import EscalationConfig, ModelEntry
 _WINDOW_S = 60.0
 
 
+class LocalRateLimitError(ProviderRateLimitError):
+    """Raised when the local in-memory requests/min limit blocks before calling upstream."""
+
+
 class ModelRateLimiter:
     """Sliding-window limiter enforcing `limits.requests_per_minute` per registry model id.
 
@@ -54,7 +58,7 @@ class ModelRateLimiter:
                 wait_s = _WINDOW_S - (now - events[0])
 
             if waited + wait_s > max_wait_s:
-                raise ProviderRateLimitError(
+                raise LocalRateLimitError(
                     f"Límite local de {rpm} peticiones/min alcanzado para '{model.id}' "
                     f"(próximo hueco en {wait_s:.1f} s > espera máxima "
                     f"{max_wait_s - waited:.1f} s).",

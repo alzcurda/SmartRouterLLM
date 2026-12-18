@@ -20,6 +20,7 @@ from smart_router_llm.config.loader import (
     load_policies,
 )
 from smart_router_llm.dispatcher.executor import RequestDispatcher
+from smart_router_llm.dispatcher.health import ModelHealthTracker
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.learning.calibrator import apply_calibrations_to_registry
 from smart_router_llm.learning.classifier import LearnedRoutingArtifact
@@ -74,10 +75,12 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await store.initialize()
+        health_tracker = ModelHealthTracker(loaded_policies.escalation)
         catalog = DynamicCatalogManager(
             store=store,
             registry=loaded_registry,
             http_client=client,
+            health_tracker=health_tracker,
         )
         await catalog.initialize()
         if loaded_policies.learning.auto_load_calibrations:
@@ -105,6 +108,7 @@ def create_app(
             quota_tracker=quota_tracker,
             scheduler=scheduler,
             scorer=active_scorer,
+            health_tracker=health_tracker,
         )
         shadow_evaluator = ShadowEvaluator(
             registry=loaded_registry,
@@ -122,11 +126,14 @@ def create_app(
             store=store,
             policy_version=policy_version,
             scheduler=scheduler,
+            health_tracker=health_tracker,
+            on_permanent_unavailable=catalog.mark_model_permanently_unavailable,
         )
 
         app.state.settings = cfg
         app.state.registry = loaded_registry
         app.state.catalog = catalog
+        app.state.health_tracker = health_tracker
         app.state.policies = loaded_policies
         app.state.policy_version = policy_version
         app.state.store = store
