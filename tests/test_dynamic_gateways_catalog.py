@@ -484,3 +484,215 @@ async def test_encrypted_sqlite_provider_api_key_discovery_routing_and_update(
             )
             assert r_chat2.status_code == 200
             assert chat_route.calls.last.request.headers["authorization"] == f"Bearer {rotated_key}"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_model_edit_unverified_breakdown_cloud_sse_probe_and_pricing_sync(
+    tmp_path: Path,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify unverified breakdown, full model edit, cloud SSE probe timing, and pricing sync."""
+    monkeypatch.setenv("SMART_ROUTER_API_KEY", "master-key-pricing-probe-test")
+
+    app = create_app(
+        settings=RuntimeSettings(
+            models_config=str(tmp_path / "missing.yaml"),
+            policies_config=str(tmp_path / "missing_p.yaml"),
+            db_path=str(tmp_path / "edit_probe_sync.db"),
+        ),
+        registry=ModelRegistryConfig(models=[]),
+        policies=make_test_policies(),
+        http_client=httpx.AsyncClient(),
+    )
+
+    # Mock SSE streaming response for cloud probe (Gemini OpenAI-compatible)
+    sse_payload = (
+        'data: {"id":"chatcmpl-sse-1","choices":[{"index":0,'
+        '"delta":{"content":"{\\"status\\":\\"ok\\","},"finish_reason":null}]}\n\n'
+        'data: {"id":"chatcmpl-sse-1","choices":[{"index":0,'
+        '"delta":{"content":"\\"summary\\":\\"Enlace operativo y listo para tráfico.\\"}"},'
+        '"finish_reason":"stop"}]}\n\n'
+        'data: {"id":"chatcmpl-sse-1","choices":[],'
+        '"usage":{"prompt_tokens":64,"completion_tokens":24}}\n\n'
+        "data: [DONE]\n\n"
+    )
+    respx.post(
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=sse_payload.encode("utf-8"),
+        )
+    )
+
+    # Mock LiteLLM public reference pricing JSON
+    pricing_url = (
+        "https://raw.githubusercontent.com/BerriAI/litellm/main/"
+        "model_prices_and_context_window.json"
+    )
+    pricing_route = respx.get(pricing_url).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "gemini/gemini-3.8-flash": {
+                    "input_cost_per_token": 0.00000015,
+                    "output_cost_per_token": 0.00000060,
+                    "max_input_tokens": 1000000,
+                    "max_output_tokens": 8192,
+                    "supports_function_calling": True,
+                    "supports_vision": True,
+                    "supports_response_schema": True,
+                }
+            },
+        )
+    )
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            # 1. Create Gemini gateway and register gemini-3.8-flash
+            r_gw = await client.post(
+                "/v1/router/providers",
+                headers=auth_headers,
+                json={
+                    "provider_id": "gemini-main",
+                    "name": "Gemini Main",
+                    "adapter_type": "gemini",
+                    "api_key": "AIzaSyProbeSyncKey1234",
+                },
+            )
+            assert r_gw.status_code == 201
+
+            r_reg = await client.post(
+                "/v1/router/models",
+                headers=auth_headers,
+                json={"provider_id": "gemini-main", "provider_model": "gemini-3.8-flash"},
+            )
+            assert r_reg.status_code == 201
+            mid = r_reg.json()["id"]
+
+            # 2. Initially unverified on cost, capabilities, and performance
+            d0 = (await client.get("/v1/router/models/detail", headers=auth_headers)).json()[
+                "models"
+            ][0]
+            assert d0["has_unverified_data"] is True
+            assert set(d0["unverified_fields"]) == {"cost", "capabilities", "performance"}
+            assert "tarifa/coste" in d0["unverified_summary_es"]
+
+            # 3. Cloud probe uses SSE streaming -> measures real decode tok/s and TTFT/base latency
+            r_probe = await client.post(f"/v1/router/models/{mid}/probe", headers=auth_headers)
+            assert r_probe.status_code == 200
+            pdata = r_probe.json()
+            assert pdata["ok"] is True
+            assert pdata["ttft_ms"] is not None
+            assert pdata["measured_decode_tps"] is not None
+            assert pdata["measured_decode_tps"] > 0
+            assert pdata["performance_calibrated"] is True
+
+            # Performance is now measured; only cost + capabilities remain unverified
+            d1 = (await client.get("/v1/router/models/detail", headers=auth_headers)).json()[
+                "models"
+            ][0]
+            assert d1["perf_status"] == "measured"
+            assert set(d1["unverified_fields"]) == {"cost", "capabilities"}
+
+            # 4. Preview pricing sync (apply=False) populates cache without modifying model yet
+            r_prev = await client.post(
+                "/v1/router/models/sync-pricing",
+                headers=auth_headers,
+                json={"model_ids": [mid], "apply": False},
+            )
+            assert r_prev.status_code == 200
+            prev = r_prev.json()
+            assert prev["applied"] is False
+            assert prev["used_cache"] is False
+            assert prev["matched_count"] == 1
+            assert prev["results"][0]["input_per_1m_tokens"] == pytest.approx(0.15)
+            assert prev["results"][0]["output_per_1m_tokens"] == pytest.approx(0.60)
+            assert prev["results"][0]["max_context_tokens"] == 1000000
+
+            # 5. Simulate offline network error -> sync-pricing falls back to local cache!
+            pricing_route.mock(side_effect=httpx.ConnectError("No internet"))
+            r_apply = await client.post(
+                "/v1/router/models/sync-pricing",
+                headers=auth_headers,
+                json={"apply": True},
+            )
+            assert r_apply.status_code == 200
+            applied = r_apply.json()
+            assert applied["applied"] is True
+            assert applied["used_cache"] is True
+            assert applied["warning"] is not None
+
+            # Model is now 100% verified!
+            d2 = (await client.get("/v1/router/models/detail", headers=auth_headers)).json()[
+                "models"
+            ][0]
+            assert d2["has_unverified_data"] is False
+            assert d2["unverified_fields"] == []
+            assert d2["input_per_1m_tokens"] == pytest.approx(0.15)
+            assert d2["output_per_1m_tokens"] == pytest.approx(0.60)
+            assert d2["max_context_tokens"] == 1000000
+
+            # 6. Manual edit can set 0/0 free-tier and keep cost explicitly verified
+            r_edit = await client.patch(
+                f"/v1/router/models/{mid}",
+                headers=auth_headers,
+                json={
+                    "input_per_1m_tokens": 0.0,
+                    "output_per_1m_tokens": 0.0,
+                    "mark_cost_verified": True,
+                    "pricing_source": "manual-free-tier",
+                    "quality_default": 0.91,
+                },
+            )
+            assert r_edit.status_code == 200
+            edata = r_edit.json()
+            assert edata["cost_status"] == "verified"
+            assert edata["has_unverified_data"] is False
+            assert edata["quality_default"] == pytest.approx(0.91)
+
+            # 7. Dashboard UI exposes edit form, tariff column, and sync button
+            ui_html = (await client.get("/ui")).text
+            assert "editModelForm" in ui_html
+            assert "syncPricingBtn" in ui_html
+            assert "Tarifa (in / out)" in ui_html
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_pricing_sync_offline_without_cache_returns_503(
+    tmp_path: Path,
+    auth_headers: dict[str, str],
+) -> None:
+    """When offline with no cache snapshot, sync-pricing returns a clear HTTP 503 message."""
+    app = create_app(
+        settings=RuntimeSettings(
+            models_config=str(tmp_path / "missing.yaml"),
+            policies_config=str(tmp_path / "missing_p.yaml"),
+            db_path=str(tmp_path / "offline_no_cache.db"),
+        ),
+        registry=ModelRegistryConfig(models=[]),
+        policies=make_test_policies(),
+        http_client=httpx.AsyncClient(),
+    )
+    pricing_url = (
+        "https://raw.githubusercontent.com/BerriAI/litellm/main/"
+        "model_prices_and_context_window.json"
+    )
+    respx.get(pricing_url).mock(side_effect=httpx.ConnectError("Offline"))
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            r = await client.post(
+                "/v1/router/models/sync-pricing",
+                headers=auth_headers,
+                json={"apply": False},
+            )
+            assert r.status_code == 503
+            assert "manualmente en Editar" in r.json()["detail"]
+

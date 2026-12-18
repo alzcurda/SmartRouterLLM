@@ -6,10 +6,18 @@ import asyncio
 import logging
 import os
 import re
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 
+from smart_router_llm.config.pricing_sync import (
+    DEFAULT_PRICING_CATALOG_URL,
+    fetch_pricing_catalog,
+    lookup_model_pricing,
+)
 from smart_router_llm.config.secrets import encrypt_secret, mask_secret_prefix
 from smart_router_llm.providers.base import ProviderError, resolve_auth_headers
 from smart_router_llm.providers.registry import ProviderRegistry
@@ -51,6 +59,20 @@ _DEFAULT_AUTH: dict[str, tuple[Literal["none", "bearer_env", "anthropic_key_env"
 }
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+
+
+def _bounded_range(
+    value: float,
+    *,
+    low_mult: float,
+    high_mult: float,
+    floor: float,
+) -> EstimateRange:
+    """Build a valid EstimateRange guaranteed to satisfy floor <= min <= expected <= max."""
+    exp = round(max(floor, value), 3)
+    lo = round(max(floor, min(exp, exp * low_mult)), 3)
+    hi = round(max(exp, exp * high_mult), 3)
+    return EstimateRange(min=lo, expected=exp, max=hi)
 
 
 def slugify_id(raw: str) -> str:
@@ -589,9 +611,24 @@ class DynamicCatalogManager:
         model_id: str,
         *,
         enabled: bool | None = None,
+        cost_type: CostType | None = None,
         input_per_1m_tokens: float | None = None,
         output_per_1m_tokens: float | None = None,
         currency: str | None = None,
+        mark_cost_verified: bool | None = None,
+        pricing_source: str | None = None,
+        pricing_updated_at: str | None = None,
+        max_context_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+        json_mode: bool | None = None,
+        strict_json_schema: bool | None = None,
+        tool_calling: bool | None = None,
+        vision: bool | None = None,
+        mark_capabilities_verified: bool | None = None,
+        prefill_expected_tps: float | None = None,
+        decode_expected_tps: float | None = None,
+        base_latency_expected_s: float | None = None,
+        mark_performance_verified: bool | None = None,
         quality_default: float | None = None,
         timeout_s: float | None = None,
         allowed_privacy_levels: list[PrivacyLevel] | None = None,
@@ -602,16 +639,75 @@ class DynamicCatalogManager:
             raise KeyError(f"Modelo '{model_id}' no encontrado.")
 
         updated = existing.model_copy(deep=True)
+        now_iso = datetime.now(UTC).isoformat()
+
         if enabled is not None:
             updated.enabled = enabled
+
+        if cost_type is not None:
+            updated.cost.type = cost_type
+            if cost_type == CostType.FREE_LOCAL:
+                updated.cost.input_per_1m_tokens = 0.0
+                updated.cost.output_per_1m_tokens = 0.0
+                updated.cost.verification_status = VerificationStatus.VERIFIED
+                updated.cost.pricing_source = pricing_source or "local-free"
+                updated.cost.pricing_updated_at = pricing_updated_at or now_iso
+
+        cost_edited = False
         if input_per_1m_tokens is not None:
             updated.cost.input_per_1m_tokens = input_per_1m_tokens
-            updated.cost.verification_status = VerificationStatus.VERIFIED
+            cost_edited = True
         if output_per_1m_tokens is not None:
             updated.cost.output_per_1m_tokens = output_per_1m_tokens
-            updated.cost.verification_status = VerificationStatus.VERIFIED
+            cost_edited = True
         if currency is not None:
             updated.cost.currency = currency.upper()
+
+        if mark_cost_verified is True:
+            updated.cost.verification_status = VerificationStatus.VERIFIED
+            updated.cost.pricing_source = pricing_source or updated.cost.pricing_source or "manual"
+            updated.cost.pricing_updated_at = pricing_updated_at or now_iso
+        elif mark_cost_verified is False:
+            updated.cost.verification_status = VerificationStatus.UNVERIFIED
+        elif cost_edited:
+            updated.cost.verification_status = VerificationStatus.VERIFIED
+            updated.cost.pricing_source = pricing_source or "manual"
+            updated.cost.pricing_updated_at = pricing_updated_at or now_iso
+
+        if max_context_tokens is not None:
+            updated.capabilities.max_context_tokens = max_context_tokens
+        if max_output_tokens is not None:
+            updated.capabilities.max_output_tokens = max_output_tokens
+        if json_mode is not None:
+            updated.capabilities.json_mode = json_mode
+        if strict_json_schema is not None:
+            updated.capabilities.strict_json_schema = strict_json_schema
+        if tool_calling is not None:
+            updated.capabilities.tool_calling = tool_calling
+        if vision is not None:
+            updated.capabilities.vision = vision
+        if mark_capabilities_verified is True:
+            updated.capabilities.verification_status = VerificationStatus.VERIFIED
+        elif mark_capabilities_verified is False:
+            updated.capabilities.verification_status = VerificationStatus.UNVERIFIED
+
+        if prefill_expected_tps is not None:
+            updated.performance.prefill_tokens_per_s = _bounded_range(
+                prefill_expected_tps, low_mult=0.7, high_mult=1.3, floor=0.5
+            )
+        if decode_expected_tps is not None:
+            updated.performance.decode_tokens_per_s = _bounded_range(
+                decode_expected_tps, low_mult=0.7, high_mult=1.3, floor=0.5
+            )
+        if base_latency_expected_s is not None:
+            updated.performance.base_latency_s = _bounded_range(
+                base_latency_expected_s, low_mult=0.6, high_mult=1.8, floor=0.05
+            )
+        if mark_performance_verified is True:
+            updated.performance.verification_status = VerificationStatus.VERIFIED
+        elif mark_performance_verified is False:
+            updated.performance.verification_status = VerificationStatus.UNVERIFIED
+
         if quality_default is not None:
             updated.quality_profile.default = quality_default
         if timeout_s is not None:
@@ -635,29 +731,126 @@ class DynamicCatalogManager:
             await self.reload_from_db()
         return deleted
 
+    async def sync_pricing(
+        self,
+        *,
+        model_ids: list[str] | None = None,
+        apply: bool = False,
+        catalog_url: str = DEFAULT_PRICING_CATALOG_URL,
+        cache_path: Path | None = None,
+    ) -> dict[str, Any]:
+        """Lookup (and optionally apply) reference tariffs and specs from public catalog."""
+        catalog = await fetch_pricing_catalog(
+            self._http,
+            catalog_url=catalog_url,
+            cache_path=cache_path,
+        )
+
+        target_set = set(model_ids) if model_ids is not None else None
+        results: list[dict[str, Any]] = []
+        unmatched: list[str] = []
+        updated_any = False
+
+        for model in list(self._registry.models):
+            if target_set is not None and model.id not in target_set:
+                continue
+            if target_set is None and model.cost.type == CostType.FREE_LOCAL:
+                continue
+
+            match = lookup_model_pricing(
+                catalog,
+                provider=model.provider,
+                provider_model=model.provider_model,
+            )
+            if match is None:
+                unmatched.append(model.id)
+                continue
+
+            applied_model = False
+            if apply and model.cost.type != CostType.FREE_LOCAL:
+                updated = model.model_copy(deep=True)
+                updated.cost.currency = match.currency
+                updated.cost.input_per_1m_tokens = match.input_per_1m_tokens
+                updated.cost.output_per_1m_tokens = match.output_per_1m_tokens
+                updated.cost.verification_status = VerificationStatus.VERIFIED
+                updated.cost.pricing_source = f"{match.source}:{match.matched_key}"
+                updated.cost.pricing_updated_at = match.synced_at
+                if match.max_context_tokens is not None:
+                    updated.capabilities.max_context_tokens = match.max_context_tokens
+                    updated.capabilities.verification_status = VerificationStatus.VERIFIED
+                if match.max_output_tokens is not None:
+                    updated.capabilities.max_output_tokens = match.max_output_tokens
+                if match.tool_calling is not None:
+                    updated.capabilities.tool_calling = match.tool_calling
+                if match.vision is not None:
+                    updated.capabilities.vision = match.vision
+                if match.strict_json_schema is not None:
+                    updated.capabilities.strict_json_schema = match.strict_json_schema
+
+                await self._store.upsert_registered_model(
+                    model_id=updated.id,
+                    provider_id=self._model_provider_map.get(model.id),
+                    enabled=updated.enabled,
+                    config_dict=updated.model_dump(mode="json"),
+                )
+                applied_model = True
+                updated_any = True
+
+            results.append(
+                {
+                    "model_id": model.id,
+                    "provider_model": model.provider_model,
+                    "applied": applied_model,
+                    **match.to_dict(),
+                }
+            )
+
+        if updated_any:
+            await self.reload_from_db()
+
+        return {
+            "source": catalog.source,
+            "synced_at": catalog.synced_at,
+            "used_cache": catalog.used_cache,
+            "warning": catalog.warning,
+            "applied": apply and updated_any,
+            "matched_count": len(results),
+            "unmatched_models": unmatched,
+            "results": results,
+        }
+
     async def probe_model(
         self,
         model_id: str,
         providers_registry: ProviderRegistry,
     ) -> dict[str, Any]:
-        """Run a lightweight live probe to verify connectivity and measure real speed."""
+        """Run a live connectivity & speed probe (uncached prompt + SSE timing on cloud)."""
         model = self._registry.get_model(model_id)
         if model is None:
             raise KeyError(f"Modelo '{model_id}' no encontrado.")
 
         adapter = providers_registry.get(model.provider)
+        nonce = uuid.uuid4().hex[:8]
+        probe_prompt = (
+            f"[probe:{nonce}] Eres el verificador técnico de Smart Router LLM. "
+            "Analiza esta solicitud de comprobación de conectividad, latencia inicial y "
+            "velocidad sostenida de generación en español, evitando respuestas en caché. "
+            "Responde únicamente con un objeto JSON válido que contenga exactamente las "
+            'claves "status" ("ok"), "probe_id" ("' + nonce + '") y "summary" '
+            "(una frase técnica breve de unas 20 a 30 palabras describiendo que el enlace "
+            "responde correctamente y está listo para recibir tráfico del router)."
+        )
         probe_req = ChatCompletionRequest(
             model=model.id,
-            messages=[
-                ChatMessage(
-                    role="user",
-                    content='Responde únicamente con JSON válido: {"status": "ok"}',
-                )
-            ],
-            max_tokens=32,
+            messages=[ChatMessage(role="user", content=probe_prompt)],
+            max_tokens=96,
+            temperature=0.0,
         )
         try:
-            res = await adapter.complete(model, probe_req)
+            if model.provider == "ollama":
+                res = await adapter.complete(model, probe_req)
+            else:
+                res = await adapter.complete_with_stream_timing(model, probe_req)
         except ProviderError as exc:
             return {
                 "model_id": model_id,
@@ -669,40 +862,39 @@ class DynamicCatalogManager:
         measured_prefill: float | None = None
         measured_decode: float | None = None
         measured_cold_s: float | None = None
+        measured_base_s: float | None = None
 
         updated = model.model_copy(deep=True)
         perf_updated = False
         if res.input_tokens >= 5 and res.prefill_ms and res.prefill_ms > 0:
             measured_prefill = round(res.input_tokens / (res.prefill_ms / 1000.0), 2)
-            updated.performance.prefill_tokens_per_s = EstimateRange(
-                min=round(max(0.5, measured_prefill * 0.7), 2),
-                expected=measured_prefill,
-                max=round(measured_prefill * 1.3, 2),
+            updated.performance.prefill_tokens_per_s = _bounded_range(
+                measured_prefill, low_mult=0.7, high_mult=1.3, floor=0.5
             )
             perf_updated = True
         if res.output_tokens >= 3 and res.decode_ms and res.decode_ms > 0:
             measured_decode = round(res.output_tokens / (res.decode_ms / 1000.0), 2)
-            updated.performance.decode_tokens_per_s = EstimateRange(
-                min=round(max(0.5, measured_decode * 0.7), 2),
-                expected=measured_decode,
-                max=round(measured_decode * 1.3, 2),
+            updated.performance.decode_tokens_per_s = _bounded_range(
+                measured_decode, low_mult=0.7, high_mult=1.3, floor=0.5
             )
             perf_updated = True
         if res.load_ms is not None and res.load_ms >= 500:
             measured_cold_s = round(res.load_ms / 1000.0, 2)
-            updated.performance.cold_load_s = EstimateRange(
-                min=round(max(0.1, measured_cold_s * 0.75), 2),
-                expected=measured_cold_s,
-                max=round(measured_cold_s * 1.35),
+            updated.performance.cold_load_s = _bounded_range(
+                measured_cold_s, low_mult=0.75, high_mult=1.35, floor=0.1
+            )
+            perf_updated = True
+        if res.ttft_ms is not None and res.ttft_ms > 0:
+            measured_base_s = round(max(0.05, res.ttft_ms / 1000.0), 3)
+            updated.performance.base_latency_s = _bounded_range(
+                measured_base_s, low_mult=0.6, high_mult=1.8, floor=0.05
             )
             perf_updated = True
         elif res.total_ms > 0 and not perf_updated:
-            # For cloud models without separate prefill/decode timings, calibrate base latency
-            lat_s = round(res.total_ms / 1000.0, 2)
-            updated.performance.base_latency_s = EstimateRange(
-                min=round(max(0.1, lat_s * 0.6), 2),
-                expected=lat_s,
-                max=round(lat_s * 1.8, 2),
+            # Fallback when neither prefill/decode nor streaming TTFT were reported
+            measured_base_s = round(max(0.05, res.total_ms / 1000.0), 3)
+            updated.performance.base_latency_s = _bounded_range(
+                measured_base_s, low_mult=0.6, high_mult=1.8, floor=0.05
             )
             perf_updated = True
 
@@ -721,10 +913,12 @@ class DynamicCatalogManager:
             "ok": True,
             "reply_preview": (res.content or "").strip()[:120],
             "total_ms": res.total_ms,
+            "ttft_ms": res.ttft_ms,
             "input_tokens": res.input_tokens,
             "output_tokens": res.output_tokens,
             "measured_prefill_tps": measured_prefill,
             "measured_decode_tps": measured_decode,
             "measured_cold_load_s": measured_cold_s,
+            "measured_base_latency_s": measured_base_s,
             "performance_calibrated": perf_updated,
         }

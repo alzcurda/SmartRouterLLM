@@ -79,6 +79,7 @@ class ProviderResult:
     load_ms: int | None = None
     prefill_ms: int | None = None
     decode_ms: int | None = None
+    ttft_ms: int | None = None
     provider_request_id: str | None = None
 
 
@@ -136,3 +137,11 @@ class ProviderAdapter(ABC):
         completion_id: str,
     ) -> AsyncIterator[str]:
         """Stream OpenAI-compatible SSE chunks (`data: ...\\n\\n`) from `model`."""
+
+    async def complete_with_stream_timing(
+        self,
+        model: ModelEntry,
+        request: ChatCompletionRequest,
+    ) -> ProviderResult:
+        """Execute a completion measuring TTFT and decode speed via streaming when supported."""
+        return await self.complete(model, request)

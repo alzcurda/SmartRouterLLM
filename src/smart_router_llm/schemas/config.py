@@ -74,6 +74,8 @@ class CostConfig(BaseModel):
     marginal_cost_per_request: float = Field(default=0.0, ge=0.0)
     quota: QuotaConfig | None = None
     verification_status: VerificationStatus = VerificationStatus.UNVERIFIED
+    pricing_source: str | None = None
+    pricing_updated_at: str | None = None
 
 
 class PrivacyConfig(BaseModel):
@@ -227,16 +229,25 @@ class ModelEntry(BaseModel):
         return set(self.privacy.allowed_levels or [])
 
     @property
+    def unverified_fields(self) -> list[str]:
+        """Return component keys whose verification_status is still UNVERIFIED."""
+        fields: list[str] = []
+        if self.model_name_status == VerificationStatus.UNVERIFIED:
+            fields.append("model_name")
+        if self.cost.verification_status == VerificationStatus.UNVERIFIED:
+            fields.append("cost")
+        if self.capabilities.verification_status == VerificationStatus.UNVERIFIED:
+            fields.append("capabilities")
+        if self.performance.verification_status == VerificationStatus.UNVERIFIED:
+            fields.append("performance")
+        if self.quality_profile.verification_status == VerificationStatus.UNVERIFIED:
+            fields.append("quality")
+        return fields
+
+    @property
     def has_unverified_data(self) -> bool:
         """Return True if any pricing, model name, capability, or perf data is unverified."""
-        statuses = (
-            self.model_name_status,
-            self.cost.verification_status,
-            self.capabilities.verification_status,
-            self.performance.verification_status,
-            self.quality_profile.verification_status,
-        )
-        return VerificationStatus.UNVERIFIED in statuses
+        return bool(self.unverified_fields)
 
 
 class ModelRegistryConfig(BaseModel):

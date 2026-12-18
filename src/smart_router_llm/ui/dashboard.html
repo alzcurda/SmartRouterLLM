@@ -95,7 +95,7 @@
     table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
     th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; white-space: nowrap; }
-    th[data-tip] { cursor: help; }
+    [data-tip] { cursor: help; }
     #srTooltip {
       position: fixed;
       z-index: 9999;
@@ -378,8 +378,82 @@
         <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
           <h3 style="margin:0;">2. Modelos registrados en Smart Router LLM (recarga en caliente)</h3>
           <div class="row">
+            <button id="syncPricingBtn" class="small" title="Consulta el catálogo público de tarifas y contexto (online o caché local)">Sincronizar tarifas</button>
             <button id="calibrateBtn" class="primary small">Calibrar desde SQLite</button>
             <button id="trainBtn" class="small">Entrenar LearnedScorer</button>
+          </div>
+        </div>
+        <div id="editModelForm" class="hidden" style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 14px;">
+          <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+            <div>
+              <div id="editModelTitle" style="font-weight: 600; font-size: 0.92rem;">Editando modelo</div>
+              <div id="editModelStatusHint" class="kpi-label" style="margin-top: 2px;"></div>
+            </div>
+            <button id="suggestModelPricingBtn" class="small">Sugerir tarifa online</button>
+          </div>
+          <div class="grid" style="margin-bottom: 10px;">
+            <div>
+              <label class="kpi-label">Modalidad de coste</label>
+              <select id="editCostType">
+                <option value="free_local">free_local (gratis local)</option>
+                <option value="per_token">per_token (pago por token)</option>
+                <option value="subscription_quota">subscription_quota (cuota)</option>
+              </select>
+            </div>
+            <div>
+              <label class="kpi-label">Moneda</label>
+              <select id="editCurrency">
+                <option value="USD">USD</option>
+                <option value="EUR">EUR</option>
+              </select>
+            </div>
+            <div>
+              <label class="kpi-label">Tarifa entrada (por 1M tokens)</label>
+              <input id="editInCost" type="number" step="0.0001" min="0" />
+            </div>
+            <div>
+              <label class="kpi-label">Tarifa salida (por 1M tokens)</label>
+              <input id="editOutCost" type="number" step="0.0001" min="0" />
+            </div>
+          </div>
+          <div class="grid" style="margin-bottom: 10px;">
+            <div>
+              <label class="kpi-label">Contexto máx. (tokens)</label>
+              <input id="editMaxCtx" type="number" step="1024" min="256" />
+            </div>
+            <div>
+              <label class="kpi-label">Salida máx. (tokens)</label>
+              <input id="editMaxOut" type="number" step="256" min="64" />
+            </div>
+            <div>
+              <label class="kpi-label">Calidad base (0 a 1)</label>
+              <input id="editQuality" type="number" step="0.01" min="0" max="1" />
+            </div>
+            <div>
+              <label class="kpi-label">Timeout (segundos)</label>
+              <input id="editTimeout" type="number" step="5" min="5" />
+            </div>
+          </div>
+          <div class="row" style="margin-bottom: 10px; font-size: 0.82rem; color: var(--muted); gap: 14px;">
+            <label class="row" style="gap: 5px;"><input id="editCostVerified" type="checkbox" style="width:auto;" /> Tarifa verificada (incl. 0/0 capa gratuita)</label>
+            <label class="row" style="gap: 5px;"><input id="editCapsVerified" type="checkbox" style="width:auto;" /> Capacidades verificadas</label>
+            <label class="row" style="gap: 5px;"><input id="editCapJson" type="checkbox" style="width:auto;" /> JSON</label>
+            <label class="row" style="gap: 5px;"><input id="editCapSchema" type="checkbox" style="width:auto;" /> JSON Schema</label>
+            <label class="row" style="gap: 5px;"><input id="editCapTools" type="checkbox" style="width:auto;" /> Tools</label>
+            <label class="row" style="gap: 5px;"><input id="editCapVision" type="checkbox" style="width:auto;" /> Visión</label>
+          </div>
+          <div class="row" style="margin-bottom: 12px; font-size: 0.82rem; color: var(--muted); gap: 14px;">
+            <span>Privacidad permitida:</span>
+            <label class="row" style="gap: 5px;"><input id="editPrivPublic" type="checkbox" style="width:auto;" /> public</label>
+            <label class="row" style="gap: 5px;"><input id="editPrivPrivate" type="checkbox" style="width:auto;" /> private</label>
+            <label class="row" style="gap: 5px;"><input id="editPrivRestricted" type="checkbox" style="width:auto;" /> restricted</label>
+          </div>
+          <div class="row" style="justify-content: space-between;">
+            <span id="editModelInlineMsg" class="kpi-label"></span>
+            <div class="row">
+              <button id="cancelEditModelBtn" class="small">Cancelar</button>
+              <button id="saveEditModelBtn" class="primary small">Guardar cambios</button>
+            </div>
           </div>
         </div>
         <div id="learningActionMsg" style="margin-bottom: 10px; font-size: 0.85rem; color: var(--accent);"></div>
@@ -390,12 +464,12 @@
                 <th data-tip="Identificador único del modelo en Smart Router LLM (usable directamente en el parámetro 'model') y estado ON/OFF.">ID en Router</th>
                 <th data-tip="API Gateway concreto del que proviene el modelo (nombre, provider_id y tipo de adaptador).">API Gateway</th>
                 <th data-tip="Nombre exacto del modelo enviado al gateway local o remoto en cada petición.">Modelo</th>
-                <th data-tip="Modalidad de coste: free_local (gratis en tu CPU), per_token (pago por token) o subscription_quota (cuota).">Coste</th>
+                <th data-tip="Modalidad de coste y tarifa declarada por millón de tokens (entrada / salida). Puedes editarla o sincronizar tarifas de referencia.">Tarifa (in / out)</th>
                 <th data-tip="Niveles de sensibilidad autorizados para este modelo (regla dura no negociable).">Privacidad</th>
-                <th data-tip="Velocidad de lectura del prompt (prefill) y generación (decode) en tokens/s; 'measured' indica medición real en tu hardware.">Prefill / Decode</th>
+                <th data-tip="Velocidad de lectura del prompt (prefill) y generación (decode) en tokens/s, más latencia inicial (TTFT/base). 'measured' indica medición real.">Prefill / Decode</th>
                 <th data-tip="Puntuación de calidad esperada (0 a 1); 'calibrated' indica ajuste bayesiano con datos reales y feedback.">Calidad</th>
-                <th data-tip="'verified' si sus datos principales están confirmados; 'unverified' si quedan tarifas o velocidades sin verificar.">Estado</th>
-                <th data-tip="Activar/Desactivar en caliente, Probar conectividad y velocidad real, o Borrar del registro.">Acciones</th>
+                <th data-tip="'verified' si todos los datos principales están confirmados; 'unverified' indica qué bloque falta por verificar (pasa el ratón o pulsa Editar).">Estado</th>
+                <th data-tip="Editar tarifas/capacidades, Activar/Desactivar en caliente, Probar conectividad y velocidad real, o Borrar del registro.">Acciones</th>
               </tr>
             </thead>
             <tbody id="modelsBody"></tbody>
@@ -607,7 +681,25 @@
     let currentDiscoverProviderId = null;
     let currentDiscoverItems = [];
     let providersById = {};
+    let modelsById = {};
     let editingProviderId = null;
+    let editingModelId = null;
+    let editingModelPricingMeta = { source: null, updated_at: null };
+
+    const FIELD_SHORT_ES = {
+      model_name: 'nombre',
+      cost: 'tarifa',
+      capabilities: 'capacidades',
+      performance: 'velocidad',
+      quality: 'calidad',
+    };
+
+    function fmtTariff(v) {
+      const n = Number(v || 0);
+      if (n === 0) return '0';
+      if (n < 0.01) return n.toFixed(4);
+      return n.toFixed(2);
+    }
 
     async function loadModelsAndLearning() {
       const [pData, mData, sData, qData] = await Promise.all([
@@ -619,6 +711,8 @@
 
       providersById = {};
       for (const p of (pData.providers || [])) providersById[p.provider_id] = p;
+      modelsById = {};
+      for (const m of (mData.models || [])) modelsById[m.id] = m;
 
       document.getElementById('providersBody').innerHTML = (pData.providers || []).map(p => {
         const availLabel = p.available_models_count !== null && p.available_models_count !== undefined
@@ -650,23 +744,41 @@
       `;
       }).join('') || '<tr><td colspan="7" class="kpi-label">Aún no hay API Gateways registrados. Pulsa "+ Nuevo API Gateway" para empezar.</td></tr>';
 
-      document.getElementById('modelsBody').innerHTML = (mData.models || []).map(m => `
+      document.getElementById('modelsBody').innerHTML = (mData.models || []).map(m => {
+        let tariffHtml;
+        if (m.cost_type === 'free_local') {
+          tariffHtml = `<div><strong>Gratis (local)</strong></div><div class="kpi-label">free_local</div>`;
+        } else {
+          const srcTip = m.pricing_source
+            ? `Fuente: ${m.pricing_source}` + (m.pricing_updated_at ? ` (${m.pricing_updated_at.slice(0, 10)})` : '')
+            : 'Tarifa aún sin confirmar; pulsa Editar o Sincronizar tarifas.';
+          tariffHtml = `<div data-tip="${esc(srcTip)}"><strong>${fmtTariff(m.input_per_1m_tokens)} / ${fmtTariff(m.output_per_1m_tokens)}</strong> ${esc(m.currency || 'USD')}/1M</div>`
+            + `<div class="kpi-label">${esc(m.cost_type)} · <span class="badge ${m.cost_status === 'verified' ? 'ok' : 'warn'}">${esc(m.cost_status || 'unverified')}</span></div>`;
+        }
+        const perfTip = `Latencia base/TTFT: ${m.base_latency_expected_s ?? '-'} s · Carga en frío: ${m.cold_load_expected_s ?? 0} s`;
+        const missingList = (m.unverified_fields || []).map(f => FIELD_SHORT_ES[f] || f);
+        const statusHtml = m.has_unverified_data
+          ? `<span class="badge warn" data-tip="${esc(m.unverified_summary_es || '')}">unverified</span><div class="kpi-label">${esc(missingList.join(', '))}</div>`
+          : `<span class="badge ok" data-tip="Todos los datos principales verificados.">verified</span>`;
+        return `
         <tr>
           <td><code><strong>${esc(m.id)}</strong></code> ${m.enabled ? '<span class="badge ok">ON</span>' : '<span class="badge muted">OFF</span>'}</td>
           <td><strong>${esc(m.provider_name || m.provider)}</strong><div class="kpi-label"><code>${esc(m.provider_id || '-')}</code> · <span class="badge muted">${esc(m.provider)}</span></div></td>
           <td><code>${esc(m.provider_model)}</code></td>
-          <td>${esc(m.cost_type)}</td>
+          <td>${tariffHtml}</td>
           <td>${esc(m.allowed_privacy_levels.join(', '))}</td>
-          <td>${m.prefill_expected_tps} / ${m.decode_expected_tps} tok/s <span class="badge ${m.perf_status === 'measured' ? 'ok' : 'warn'}">${esc(m.perf_status)}</span></td>
+          <td data-tip="${esc(perfTip)}"><div>${m.prefill_expected_tps} / ${m.decode_expected_tps} tok/s <span class="badge ${m.perf_status === 'measured' || m.perf_status === 'verified' ? 'ok' : 'warn'}">${esc(m.perf_status)}</span></div><div class="kpi-label">base: ${m.base_latency_expected_s ?? '-'} s</div></td>
           <td>${m.quality_default} <span class="badge ${m.quality_status === 'calibrated' ? 'ok' : 'muted'}">${esc(m.quality_status)}</span></td>
-          <td>${m.has_unverified_data ? '<span class="badge warn">unverified</span>' : '<span class="badge ok">verified</span>'}</td>
+          <td>${statusHtml}</td>
           <td class="row">
+            <button class="small" onclick="editModel('${esc(m.id)}')">Editar</button>
             <button class="small" onclick="toggleModel('${esc(m.id)}', ${m.enabled ? 'false' : 'true'})">${m.enabled ? 'Desactivar' : 'Activar'}</button>
             <button class="small" onclick="probeModel('${esc(m.id)}')">Probar</button>
             <button class="danger small" onclick="deleteModel('${esc(m.id)}')">Borrar</button>
           </td>
         </tr>
-      `).join('') || '<tr><td colspan="9" class="kpi-label">Sin modelos registrados. Descubre modelos desde un API Gateway arriba.</td></tr>';
+      `;
+      }).join('') || '<tr><td colspan="9" class="kpi-label">Sin modelos registrados. Descubre modelos desde un API Gateway arriba.</td></tr>';
 
       document.getElementById('shadowPre').textContent = JSON.stringify(sData, null, 2);
       document.getElementById('queuePre').textContent = JSON.stringify(qData, null, 2);
@@ -755,9 +867,12 @@
       const resp = await apiFetch(`/v1/router/models/${encodeURIComponent(modelId)}/probe`, { method: 'POST' });
       const data = await resp.json();
       if (data.ok) {
-        const extra = data.measured_prefill_tps
-          ? ` · prefill=${data.measured_prefill_tps} tok/s, decode=${data.measured_decode_tps} tok/s`
-          : '';
+        const parts = [];
+        if (data.ttft_ms) parts.push(`TTFT=${data.ttft_ms} ms`);
+        if (data.measured_prefill_tps) parts.push(`prefill=${data.measured_prefill_tps} tok/s`);
+        if (data.measured_decode_tps) parts.push(`decode=${data.measured_decode_tps} tok/s`);
+        if (data.measured_cold_load_s) parts.push(`carga=${data.measured_cold_load_s} s`);
+        const extra = parts.length ? ' · ' + parts.join(', ') : '';
         document.getElementById('learningActionMsg').textContent =
           `OK '${modelId}' en ${data.total_ms} ms${extra} · respuesta: "${data.reply_preview}"`;
       } else {
@@ -765,6 +880,38 @@
           `Fallo probando '${modelId}': ${data.error || data.detail || 'error desconocido'}`;
       }
       await loadModelsAndLearning();
+    };
+
+    window.editModel = function(modelId) {
+      const m = modelsById[modelId];
+      if (!m) return;
+      editingModelId = m.id;
+      editingModelPricingMeta = { source: m.pricing_source || null, updated_at: m.pricing_updated_at || null };
+      document.getElementById('editModelTitle').textContent = `Editando modelo: ${m.id} (${m.provider_model})`;
+      document.getElementById('editModelStatusHint').textContent = m.unverified_summary_es || '';
+      document.getElementById('editCostType').value = m.cost_type || 'per_token';
+      document.getElementById('editCurrency').value = m.currency || 'USD';
+      document.getElementById('editInCost').value = m.input_per_1m_tokens ?? 0;
+      document.getElementById('editOutCost').value = m.output_per_1m_tokens ?? 0;
+      document.getElementById('editMaxCtx').value = m.max_context_tokens ?? 128000;
+      document.getElementById('editMaxOut').value = m.max_output_tokens ?? 8192;
+      document.getElementById('editQuality').value = m.quality_default ?? 0.8;
+      document.getElementById('editTimeout').value = m.timeout_s ?? 60;
+      document.getElementById('editCostVerified').checked = m.cost_status === 'verified';
+      document.getElementById('editCapsVerified').checked = m.capabilities_status === 'verified';
+      document.getElementById('editCapJson').checked = Boolean(m.json_mode);
+      document.getElementById('editCapSchema').checked = Boolean(m.strict_json_schema);
+      document.getElementById('editCapTools').checked = Boolean(m.tool_calling);
+      document.getElementById('editCapVision').checked = Boolean(m.vision);
+      const privs = new Set(m.allowed_privacy_levels || []);
+      document.getElementById('editPrivPublic').checked = privs.has('public');
+      document.getElementById('editPrivPrivate').checked = privs.has('private');
+      document.getElementById('editPrivRestricted').checked = privs.has('restricted');
+      document.getElementById('editModelInlineMsg').textContent = '';
+      document.getElementById('suggestModelPricingBtn').classList.toggle('hidden', m.cost_type === 'free_local');
+      const formEl = document.getElementById('editModelForm');
+      formEl.classList.remove('hidden');
+      formEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     };
 
     window.deleteModel = async function(modelId) {
@@ -953,6 +1100,112 @@
       if (curProv) await window.discoverProvider(curProv.provider_id, curProv.name, curProv.adapter_type);
     });
 
+    document.getElementById('cancelEditModelBtn').addEventListener('click', () => {
+      editingModelId = null;
+      document.getElementById('editModelForm').classList.add('hidden');
+    });
+
+    document.getElementById('suggestModelPricingBtn').addEventListener('click', async () => {
+      if (!editingModelId) return;
+      const msgEl = document.getElementById('editModelInlineMsg');
+      msgEl.textContent = 'Consultando catálogo público de tarifas...';
+      const resp = await apiFetch('/v1/router/models/sync-pricing', {
+        method: 'POST',
+        body: JSON.stringify({ model_ids: [editingModelId], apply: false }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        msgEl.textContent = data.detail || `Error HTTP ${resp.status}`;
+        return;
+      }
+      const hit = (data.results || [])[0];
+      if (!hit) {
+        msgEl.textContent = 'Este modelo no aparece en el catálogo público; introduce la tarifa manualmente.';
+        return;
+      }
+      document.getElementById('editCurrency').value = hit.currency || 'USD';
+      document.getElementById('editInCost').value = hit.input_per_1m_tokens;
+      document.getElementById('editOutCost').value = hit.output_per_1m_tokens;
+      document.getElementById('editCostVerified').checked = true;
+      if (hit.max_context_tokens) {
+        document.getElementById('editMaxCtx').value = hit.max_context_tokens;
+        document.getElementById('editCapsVerified').checked = true;
+      }
+      if (hit.max_output_tokens) document.getElementById('editMaxOut').value = hit.max_output_tokens;
+      if (hit.tool_calling !== null && hit.tool_calling !== undefined) document.getElementById('editCapTools').checked = hit.tool_calling;
+      if (hit.vision !== null && hit.vision !== undefined) document.getElementById('editCapVision').checked = hit.vision;
+      if (hit.strict_json_schema !== null && hit.strict_json_schema !== undefined) document.getElementById('editCapSchema').checked = hit.strict_json_schema;
+      editingModelPricingMeta = { source: `${hit.source}:${hit.matched_key}`, updated_at: hit.synced_at };
+      const cacheNote = data.used_cache ? ' (desde caché local)' : '';
+      msgEl.textContent = `Sugerencia cargada desde '${hit.matched_key}'${cacheNote}. Revisa y pulsa Guardar cambios.`;
+    });
+
+    document.getElementById('saveEditModelBtn').addEventListener('click', async () => {
+      if (!editingModelId) return;
+      const privs = [];
+      if (document.getElementById('editPrivPublic').checked) privs.push('public');
+      if (document.getElementById('editPrivPrivate').checked) privs.push('private');
+      if (document.getElementById('editPrivRestricted').checked) privs.push('restricted');
+      if (!privs.length) {
+        alert('Selecciona al menos un nivel de privacidad permitido.');
+        return;
+      }
+      const body = {
+        cost_type: document.getElementById('editCostType').value,
+        currency: document.getElementById('editCurrency').value,
+        input_per_1m_tokens: Number(document.getElementById('editInCost').value || 0),
+        output_per_1m_tokens: Number(document.getElementById('editOutCost').value || 0),
+        mark_cost_verified: document.getElementById('editCostVerified').checked,
+        pricing_source: editingModelPricingMeta.source || 'manual',
+        pricing_updated_at: editingModelPricingMeta.updated_at || null,
+        max_context_tokens: Number(document.getElementById('editMaxCtx').value || 128000),
+        max_output_tokens: Number(document.getElementById('editMaxOut').value || 8192),
+        json_mode: document.getElementById('editCapJson').checked,
+        strict_json_schema: document.getElementById('editCapSchema').checked,
+        tool_calling: document.getElementById('editCapTools').checked,
+        vision: document.getElementById('editCapVision').checked,
+        mark_capabilities_verified: document.getElementById('editCapsVerified').checked,
+        quality_default: Number(document.getElementById('editQuality').value || 0.8),
+        timeout_s: Number(document.getElementById('editTimeout').value || 60),
+        allowed_privacy_levels: privs,
+      };
+      const resp = await apiFetch(`/v1/router/models/${encodeURIComponent(editingModelId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        document.getElementById('editModelInlineMsg').textContent = `Error: ${data.detail || resp.status}`;
+        return;
+      }
+      const savedId = editingModelId;
+      editingModelId = null;
+      document.getElementById('editModelForm').classList.add('hidden');
+      document.getElementById('learningActionMsg').textContent =
+        `Modelo '${savedId}' actualizado en caliente. ${data.unverified_summary_es || ''}`;
+      await loadAll();
+    });
+
+    document.getElementById('syncPricingBtn').addEventListener('click', async () => {
+      const msgEl = document.getElementById('learningActionMsg');
+      msgEl.textContent = 'Consultando catálogo público de tarifas de referencia...';
+      const resp = await apiFetch('/v1/router/models/sync-pricing', {
+        method: 'POST',
+        body: JSON.stringify({ apply: true }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        msgEl.textContent = data.detail || `No se pudieron sincronizar tarifas (HTTP ${resp.status}).`;
+        return;
+      }
+      const warn = data.warning ? ` (${data.warning})` : '';
+      const unmatched = (data.unmatched_models || []).length
+        ? ` · Sin coincidencia: ${data.unmatched_models.join(', ')}`
+        : '';
+      msgEl.textContent = `Tarifas sincronizadas para ${data.matched_count} modelo(s)${unmatched}${warn}`;
+      await loadAll();
+    });
+
     document.getElementById('calibrateBtn').addEventListener('click', async () => {
       const r = await apiFetch('/v1/router/calibrate', { method: 'POST', body: JSON.stringify({ min_samples: 1, apply_live: true, persist: true }) }).then(x => x.json());
       document.getElementById('learningActionMsg').textContent = `Calibración completada: ${r.models_calibrated} modelo(s) calibrado(s).`;
@@ -1004,18 +1257,31 @@
       await loadKeys();
     });
 
-    // Show only the clean custom floating tooltip on [data-tip] headers (no '?' icon, no native grey title tooltip)
+    // Show clean custom floating tooltip on any [data-tip] element (including dynamically rendered rows)
     (function initTooltips() {
       const tipEl = document.getElementById('srTooltip');
-      document.querySelectorAll('th[data-tip]').forEach(th => {
-        const text = th.getAttribute('data-tip');
-        th.addEventListener('mouseenter', e => {
-          tipEl.textContent = text;
-          tipEl.classList.remove('hidden');
-          positionTip(e);
-        });
-        th.addEventListener('mousemove', positionTip);
-        th.addEventListener('mouseleave', () => tipEl.classList.add('hidden'));
+      let activeTipHost = null;
+      document.addEventListener('mouseover', e => {
+        const host = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+        if (!host) return;
+        const text = host.getAttribute('data-tip');
+        if (!text) return;
+        activeTipHost = host;
+        tipEl.textContent = text;
+        tipEl.classList.remove('hidden');
+        positionTip(e);
+      });
+      document.addEventListener('mousemove', e => {
+        if (!activeTipHost) return;
+        positionTip(e);
+      });
+      document.addEventListener('mouseout', e => {
+        if (!activeTipHost) return;
+        const next = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest('[data-tip]') : null;
+        if (next !== activeTipHost) {
+          activeTipHost = null;
+          tipEl.classList.add('hidden');
+        }
       });
       function positionTip(e) {
         const pad = 12;

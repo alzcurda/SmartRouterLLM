@@ -28,6 +28,7 @@ from smart_router_llm.config.catalog import (
     DynamicCatalogManager,
     list_safe_env_credentials,
 )
+from smart_router_llm.config.pricing_sync import PricingCatalogUnavailableError
 from smart_router_llm.dispatcher.executor import RequestDispatcher, RoutingExecutionError
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
 from smart_router_llm.learning.calibrator import EmpiricalCalibrator
@@ -180,12 +181,36 @@ class UpdateModelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool | None = None
+    cost_type: CostType | None = None
     input_per_1m_tokens: float | None = Field(default=None, ge=0.0)
     output_per_1m_tokens: float | None = Field(default=None, ge=0.0)
     currency: str | None = Field(default=None, min_length=3, max_length=3)
+    mark_cost_verified: bool | None = None
+    pricing_source: str | None = Field(default=None, max_length=120)
+    pricing_updated_at: str | None = Field(default=None, max_length=64)
+    max_context_tokens: int | None = Field(default=None, gt=0)
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    json_mode: bool | None = None
+    strict_json_schema: bool | None = None
+    tool_calling: bool | None = None
+    vision: bool | None = None
+    mark_capabilities_verified: bool | None = None
+    prefill_expected_tps: float | None = Field(default=None, gt=0.0)
+    decode_expected_tps: float | None = Field(default=None, gt=0.0)
+    base_latency_expected_s: float | None = Field(default=None, gt=0.0)
+    mark_performance_verified: bool | None = None
     quality_default: float | None = Field(default=None, ge=0.0, le=1.0)
     timeout_s: float | None = Field(default=None, gt=0.0)
     allowed_privacy_levels: list[PrivacyLevel] | None = None
+
+
+class SyncPricingRequest(BaseModel):
+    """Payload for POST /v1/router/models/sync-pricing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_ids: list[str] | None = None
+    apply: bool = False
 
 
 _DASHBOARD_HTML = (Path(__file__).resolve().parent.parent / "ui" / "dashboard.html").read_text(
@@ -461,6 +486,22 @@ async def router_alerts(
     return {"count": len(alerts), "alerts": alerts}
 
 
+_UNVERIFIED_FIELD_LABELS_ES: dict[str, str] = {
+    "model_name": "nombre del modelo",
+    "cost": "tarifa/coste",
+    "capabilities": "capacidades",
+    "performance": "velocidad",
+    "quality": "calidad",
+}
+
+
+def _unverified_summary_es(fields: list[str]) -> str:
+    if not fields:
+        return "Todos los datos principales verificados."
+    labels = [_UNVERIFIED_FIELD_LABELS_ES.get(f, f) for f in fields]
+    return "Sin verificar: " + ", ".join(labels) + "."
+
+
 @router.get("/v1/router/models/detail")
 async def router_models_detail(
     http_request: Request,
@@ -469,29 +510,45 @@ async def router_models_detail(
     """Return detailed model registry metadata for the dashboard."""
     registry: ModelRegistryConfig = http_request.app.state.registry
     catalog: DynamicCatalogManager = http_request.app.state.catalog
-    items = [
-        {
-            "id": m.id,
-            "provider_id": catalog.provider_id_for_model(m.id),
-            "provider_name": catalog.provider_name_for_model(m.id),
-            "enabled": m.enabled,
-            "provider": m.provider,
-            "provider_model": m.provider_model,
-            "cost_type": str(m.cost.type),
-            "currency": m.cost.currency,
-            "input_per_1m_tokens": m.cost.input_per_1m_tokens,
-            "output_per_1m_tokens": m.cost.output_per_1m_tokens,
-            "allowed_privacy_levels": sorted(str(p) for p in m.allowed_privacy_levels),
-            "prefill_expected_tps": m.performance.prefill_tokens_per_s.expected,
-            "decode_expected_tps": m.performance.decode_tokens_per_s.expected,
-            "perf_status": str(m.performance.verification_status),
-            "quality_default": m.quality_profile.default,
-            "quality_status": str(m.quality_profile.verification_status),
-            "timeout_s": m.limits.timeout_s,
-            "has_unverified_data": m.has_unverified_data,
-        }
-        for m in registry.models
-    ]
+    items = []
+    for m in registry.models:
+        unverified_fields = m.unverified_fields
+        items.append(
+            {
+                "id": m.id,
+                "provider_id": catalog.provider_id_for_model(m.id),
+                "provider_name": catalog.provider_name_for_model(m.id),
+                "enabled": m.enabled,
+                "provider": m.provider,
+                "provider_model": m.provider_model,
+                "cost_type": str(m.cost.type),
+                "currency": m.cost.currency,
+                "input_per_1m_tokens": m.cost.input_per_1m_tokens,
+                "output_per_1m_tokens": m.cost.output_per_1m_tokens,
+                "cost_status": str(m.cost.verification_status),
+                "pricing_source": m.cost.pricing_source,
+                "pricing_updated_at": m.cost.pricing_updated_at,
+                "allowed_privacy_levels": sorted(str(p) for p in m.allowed_privacy_levels),
+                "max_context_tokens": m.capabilities.max_context_tokens,
+                "max_output_tokens": m.capabilities.max_output_tokens,
+                "json_mode": m.capabilities.json_mode,
+                "strict_json_schema": m.capabilities.strict_json_schema,
+                "tool_calling": m.capabilities.tool_calling,
+                "vision": m.capabilities.vision,
+                "capabilities_status": str(m.capabilities.verification_status),
+                "prefill_expected_tps": m.performance.prefill_tokens_per_s.expected,
+                "decode_expected_tps": m.performance.decode_tokens_per_s.expected,
+                "base_latency_expected_s": m.performance.base_latency_s.expected,
+                "cold_load_expected_s": m.performance.cold_load_s.expected,
+                "perf_status": str(m.performance.verification_status),
+                "quality_default": m.quality_profile.default,
+                "quality_status": str(m.quality_profile.verification_status),
+                "timeout_s": m.limits.timeout_s,
+                "has_unverified_data": m.has_unverified_data,
+                "unverified_fields": unverified_fields,
+                "unverified_summary_es": _unverified_summary_es(unverified_fields),
+            }
+        )
     return {"count": len(items), "models": items}
 
 
@@ -627,6 +684,26 @@ async def register_model(
     return {"id": entry.id, "enabled": entry.enabled, "provider": entry.provider}
 
 
+@router.post("/v1/router/models/sync-pricing")
+async def sync_models_pricing(
+    body: SyncPricingRequest,
+    http_request: Request,
+    _admin: AuthenticatedApp = Depends(require_admin_app),
+) -> dict[str, Any]:
+    """Fetch (or read cached) reference tariffs & specs from public catalog (admin only)."""
+    catalog: DynamicCatalogManager = http_request.app.state.catalog
+    db_path = Path(str(http_request.app.state.settings.db_path))
+    cache_path = db_path.parent / "pricing_catalog_cache.json"
+    try:
+        return await catalog.sync_pricing(
+            model_ids=body.model_ids,
+            apply=body.apply,
+            cache_path=cache_path,
+        )
+    except PricingCatalogUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.patch("/v1/router/models/{model_id}")
 async def update_model(
     model_id: str,
@@ -634,15 +711,30 @@ async def update_model(
     http_request: Request,
     _admin: AuthenticatedApp = Depends(require_admin_app),
 ) -> dict[str, Any]:
-    """Toggle enabled state or update pricing/quality/timeout of a model in hot reload."""
+    """Toggle enabled state or update pricing/capabilities/quality/timeout in hot reload."""
     catalog: DynamicCatalogManager = http_request.app.state.catalog
     try:
         entry = await catalog.update_model(
             model_id,
             enabled=body.enabled,
+            cost_type=body.cost_type,
             input_per_1m_tokens=body.input_per_1m_tokens,
             output_per_1m_tokens=body.output_per_1m_tokens,
             currency=body.currency,
+            mark_cost_verified=body.mark_cost_verified,
+            pricing_source=body.pricing_source,
+            pricing_updated_at=body.pricing_updated_at,
+            max_context_tokens=body.max_context_tokens,
+            max_output_tokens=body.max_output_tokens,
+            json_mode=body.json_mode,
+            strict_json_schema=body.strict_json_schema,
+            tool_calling=body.tool_calling,
+            vision=body.vision,
+            mark_capabilities_verified=body.mark_capabilities_verified,
+            prefill_expected_tps=body.prefill_expected_tps,
+            decode_expected_tps=body.decode_expected_tps,
+            base_latency_expected_s=body.base_latency_expected_s,
+            mark_performance_verified=body.mark_performance_verified,
             quality_default=body.quality_default,
             timeout_s=body.timeout_s,
             allowed_privacy_levels=body.allowed_privacy_levels,
@@ -652,7 +744,13 @@ async def update_model(
     return {
         "id": entry.id,
         "enabled": entry.enabled,
+        "cost_status": str(entry.cost.verification_status),
+        "capabilities_status": str(entry.capabilities.verification_status),
+        "perf_status": str(entry.performance.verification_status),
         "quality_default": entry.quality_profile.default,
+        "has_unverified_data": entry.has_unverified_data,
+        "unverified_fields": entry.unverified_fields,
+        "unverified_summary_es": _unverified_summary_es(entry.unverified_fields),
     }
 
 
