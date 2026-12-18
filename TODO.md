@@ -39,12 +39,15 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 - [x] **Edición de modelos, desglose `unverified`, tarifas online/offline y `Probar` por SSE (`ed7a0e7`):** desplegado y verificado en DACNAS (`34/34` tests).
 - [x] **Optimización de `docker/Dockerfile`:** capa de dependencias separada antes de `COPY src` para rebuilds de código en ~2 s sin tocar PyPI.
 - [x] **Regla global de Antigravity:** `gemini-3.8-flash` fijado como modelo por defecto para cualquier llamada a la API de Gemini.
+- [x] **ADR-007 (revisión frente a propuesta externa "router ligero"):** backoff exponencial en el mismo modelo ante `429`/`503`, límite local `requests_per_minute` aplicado (editable en `/ui`) y cabecera `x-local-only: true` (**46/46 tests**). *Pendiente de desplegar en DACNAS.*
 
 ---
 
 ## 3. Próximos pasos (por orden de prioridad)
 
 ### En la UI y gestión de modelos
+- [ ] **Desplegar ADR-007 en DACNAS** y fijar en `/ui` → *Editar* el **límite peticiones/min** de cada modelo Gemini según el límite vigente de tu tier en AI Studio (no verificado en el repo).
+- [ ] **Opcional:** aplicar `tokens_per_minute`, respetar `Retry-After`/`retryDelay` de Gemini y reducir la imagen Docker (multi-stage).
 - [ ] **Re-ejecutar `Probar` en `gemini-3.8-flash`** en cuanto remita el pico `503 UNAVAILABLE` de Google para dejar `0` alertas de `unverified_model_data` (y revisar en `/ui` si quieres ajustar alguna tarifa a `0/0` capa gratuita).
 - [ ] **Revisar apartado 3 de *Modelos y Aprendizaje*** (*Shadow Mode y Cola en vivo*) y el **resto de pestañas de `/ui`**: *Resumen y Gasto*, *Decisiones*, *Probador (Estimate)* y *Claves API*.
 - [ ] **Siguiente mejora pendiente que comentaste:** *"De momento hacemos esto (API Gateways + selección de modelos), luego quiero hacer otra cosa"* — retomar esa idea nueva que querías añadir al router/panel.

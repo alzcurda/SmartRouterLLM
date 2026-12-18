@@ -67,6 +67,21 @@ Si tu cliente no soporta `extra_body`, puedes enviar los controles por cabeceras
 - `X-SmartRouter-Priority`: `cost` | `speed` | `quality` | `balanced`
 - `X-SmartRouter-Traffic-Class`: `interactive` | `normal` | `batch`
 - `X-SmartRouter-Mode`: `auto` | `estimate` | `confirm`
+- `x-local-only: true` (alias `X-SmartRouter-Local-Only`): atajo que fuerza como mínimo `privacy=private` (**nunca sale a cloud**), incluso si el cuerpo dice `public`. Una petición *passthrough* a un modelo cloud con esta cabecera devuelve `403`.
+
+> **Aviso capa gratuita de Gemini:** Google puede usar los prompts del free tier para mejorar sus productos. No envíes datos reales a modelos cloud: usa `x-local-only: true` o `auto-private`.
+
+### Reintentos y límite de peticiones/min
+
+- Ante `429`/`503` del proveedor, el router reintenta el **mismo** modelo hasta 2 veces con backoff exponencial (1 s → 2 s, con *jitter*) antes de pasar al siguiente candidato (`escalation.same_model_retries`, `backoff_base_s`, `backoff_max_s`, `retry_same_model_on_status`).
+- Cada modelo puede tener `limits.requests_per_minute` (YAML o `/ui` → *Editar*, `0` = sin límite). Si se alcanza, el router espera hasta `escalation.rate_limit_max_wait_s` (5 s) y si no hay hueco escala al siguiente candidato **sin gastar cuota**; con un modelo concreto (*passthrough*) responde `429`.
+
+```bash
+# Forzar ejecución local (comprueba X-SmartRouter-Provider: ollama)
+curl -s http://192.168.1.147:8088/v1/chat/completions -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
+  -H "Content-Type: application/json" -H "x-local-only: true" \
+  -d '{"model":"auto","messages":[{"role":"user","content":"Hola"}]}' -D - | grep -i x-smartrouter
+```
 
 Cada respuesta incluye cabeceras explicativas (`X-SmartRouter-Decision-Id`, `X-SmartRouter-Model`, `X-SmartRouter-Provider`, `X-SmartRouter-Reason`, `X-SmartRouter-Escalations`, `X-SmartRouter-Cost-Eur`).
 
