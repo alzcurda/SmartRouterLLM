@@ -11,10 +11,14 @@ WORKDIR /app
 RUN useradd --create-home --shell /usr/sbin/nologin appuser
 
 COPY pyproject.toml README.md ./
-COPY src ./src
+RUN mkdir -p src/smart_router_llm \
+    && touch src/smart_router_llm/__init__.py \
+    && pip install --upgrade pip hatchling \
+    && pip install --no-build-isolation . \
+    && rm -rf src
 
-RUN pip install --upgrade pip \
-    && pip install . \
+COPY src ./src
+RUN pip install --no-deps --no-build-isolation . \
     && mkdir -p /app/config /app/data \
     && chown -R appuser:appuser /app
 
