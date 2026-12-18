@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler, QueueFullError
+from smart_router_llm.dispatcher.rate_limit import (
+    ModelRateLimiter,
+    backoff_delay_s,
+    should_retry_same_model,
+)
 from smart_router_llm.ledger.budget import calculate_cost_eur
-from smart_router_llm.providers.base import ProviderError, ProviderResult
+from smart_router_llm.providers.base import ProviderError, ProviderRateLimitError, ProviderResult
 from smart_router_llm.providers.registry import ProviderRegistry
 from smart_router_llm.schemas.config import ModelEntry, ModelRegistryConfig, PoliciesConfig
 from smart_router_llm.schemas.openai import (
@@ -89,6 +95,7 @@ class RequestDispatcher:
         policy_version: str,
         scheduler: ModelAwareScheduler | None = None,
         validator: ResponseValidator | None = None,
+        rate_limiter: ModelRateLimiter | None = None,
     ) -> None:
         self._registry = registry
         self._policies = policies
@@ -97,6 +104,12 @@ class RequestDispatcher:
         self._policy_version = policy_version
         self._scheduler = scheduler or ModelAwareScheduler(policies.queue)
         self._validator = validator or ResponseValidator()
+        self._rate_limiter = rate_limiter or ModelRateLimiter()
+
+    @property
+    def rate_limiter(self) -> ModelRateLimiter:
+        """Expose the shared per-model requests-per-minute limiter."""
+        return self._rate_limiter
 
     async def dispatch(
         self,
@@ -497,15 +510,60 @@ class RequestDispatcher:
                 error_type="policy_rejected",
             )
 
-        cand = plan.candidates[0]
-        model = self._registry.get_model(cand.model_id)
-        if model is None:
+        # Pick the first candidate with a free local requests/min slot (pre-first-token fallback)
+        esc_cfg = self._policies.escalation
+        allow_escalation = esc_cfg.enabled and metadata.allow_escalation and not plan.is_passthrough
+        max_attempts = 1 + (esc_cfg.max_escalations if allow_escalation else 0)
+        chosen: tuple[int, CandidateEstimate, ModelEntry] | None = None
+        last_limit_msg = "Ningún candidato disponible para streaming."
+        for idx, option in enumerate(plan.candidates[:max_attempts]):
+            option_model = self._registry.get_model(option.model_id)
+            if option_model is None:
+                continue
+            try:
+                await self._rate_limiter.acquire(option_model, esc_cfg.rate_limit_max_wait_s)
+            except ProviderRateLimitError as exc:
+                last_limit_msg = str(exc)
+                logger.warning("Streaming %s: %s", decision_id, exc)
+                continue
+            chosen = (idx, option, option_model)
+            break
+
+        if chosen is None:
+            await self._store.save_decision(
+                DecisionRecord(
+                    decision_id=decision_id,
+                    app=plan.resolved_app,
+                    tag=metadata.tag,
+                    requested_model=plan.requested_model,
+                    mode=str(metadata.mode),
+                    privacy_level=plan.resolved_privacy,
+                    priority=str(plan.resolved_priority),
+                    task_type=str(plan.resolved_task_type),
+                    policy_version=self._policy_version,
+                    signals=plan.signals.model_dump(mode="json"),
+                    candidates=[c.model_dump(mode="json") for c in plan.candidates],
+                    rejected=[r.model_dump(mode="json") for r in plan.rejected],
+                    selected_model=None,
+                    selection_reason=last_limit_msg,
+                    status="failed",
+                    escalation_count=0,
+                    total_input_tokens=0,
+                    total_output_tokens=0,
+                    total_cost_eur=0.0,
+                    total_latency_ms=0,
+                    content_retention=retention,
+                    prompt_messages=prompt_messages,
+                )
+            )
             raise RoutingExecutionError(
-                f"Modelo '{cand.model_id}' no encontrado.",
-                http_status=500,
+                last_limit_msg,
+                http_status=429,
                 decision_id=decision_id,
+                error_type="rate_limited",
             )
 
+        stream_idx, cand, model = chosen
         adapter = self._providers.get(model.provider)
         completion_id = f"chatcmpl-{decision_id}"
         started = time.perf_counter()
@@ -515,7 +573,7 @@ class RequestDispatcher:
             selected_model=model.id,
             provider=model.provider,
             reason=cand.reason,
-            escalations=0,
+            escalations=stream_idx,
             cost_eur=cand.estimated_cost_eur.expected,
             latency_ms=0,
             validation_passed=None,
@@ -555,7 +613,7 @@ class RequestDispatcher:
                         selected_model=model.id,
                         selection_reason=error_msg or cand.reason,
                         status=status,
-                        escalation_count=0,
+                        escalation_count=stream_idx,
                         total_input_tokens=None,
                         total_output_tokens=None,
                         total_cost_eur=cand.estimated_cost_eur.expected,
@@ -570,8 +628,36 @@ class RequestDispatcher:
     async def _invoke_model(
         self, model: ModelEntry, request: ChatCompletionRequest
     ) -> ProviderResult:
+        """Invoke `model` honoring its local requests/min limit and same-model backoff.
+
+        - The local limiter waits up to `rate_limit_max_wait_s`; beyond that it raises
+          `rate_limited` so the dispatcher falls back without burning upstream quota.
+        - Upstream statuses in `retry_same_model_on_status` (default 429/503) are retried
+          on the same model up to `same_model_retries` times with exponential backoff.
+        """
         adapter = self._providers.get(model.provider)
-        return await adapter.complete(model, request)
+        cfg = self._policies.escalation
+        retries = 0
+        while True:
+            await self._rate_limiter.acquire(model, cfg.rate_limit_max_wait_s)
+            try:
+                return await adapter.complete(model, request)
+            except ProviderError as exc:
+                if retries >= cfg.same_model_retries or not should_retry_same_model(
+                    cfg, exc.http_status
+                ):
+                    raise
+                delay = backoff_delay_s(cfg, retries)
+                retries += 1
+                logger.warning(
+                    "Reintento %d/%d en '%s' tras HTTP %s; esperando %.2f s",
+                    retries,
+                    cfg.same_model_retries,
+                    model.id,
+                    exc.http_status,
+                    delay,
+                )
+                await asyncio.sleep(delay)
 
     def _build_final_reason(
         self,

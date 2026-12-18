@@ -433,6 +433,10 @@
               <label class="kpi-label">Timeout (segundos)</label>
               <input id="editTimeout" type="number" step="5" min="5" />
             </div>
+            <div>
+              <label class="kpi-label">Límite peticiones/min (0 = sin límite)</label>
+              <input id="editRpm" type="number" step="1" min="0" />
+            </div>
           </div>
           <div class="row" style="margin-bottom: 10px; font-size: 0.82rem; color: var(--muted); gap: 14px;">
             <label class="row" style="gap: 5px;"><input id="editCostVerified" type="checkbox" style="width:auto;" /> Tarifa verificada (incl. 0/0 capa gratuita)</label>
@@ -897,6 +901,7 @@
       document.getElementById('editMaxOut').value = m.max_output_tokens ?? 8192;
       document.getElementById('editQuality').value = m.quality_default ?? 0.8;
       document.getElementById('editTimeout').value = m.timeout_s ?? 60;
+      document.getElementById('editRpm').value = m.requests_per_minute ?? 0;
       document.getElementById('editCostVerified').checked = m.cost_status === 'verified';
       document.getElementById('editCapsVerified').checked = m.capabilities_status === 'verified';
       document.getElementById('editCapJson').checked = Boolean(m.json_mode);
@@ -1167,6 +1172,7 @@
         mark_capabilities_verified: document.getElementById('editCapsVerified').checked,
         quality_default: Number(document.getElementById('editQuality').value || 0.8),
         timeout_s: Number(document.getElementById('editTimeout').value || 60),
+        requests_per_minute: Math.max(0, Math.floor(Number(document.getElementById('editRpm').value || 0))),
         allowed_privacy_levels: privs,
       };
       const resp = await apiFetch(`/v1/router/models/${encodeURIComponent(editingModelId)}`, {

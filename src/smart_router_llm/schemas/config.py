@@ -361,6 +361,13 @@ class EscalationConfig(BaseModel):
             "client_validator_failed",
         ]
     )
+    # Same-model retries with exponential backoff before falling back to the next candidate
+    same_model_retries: int = Field(default=2, ge=0, le=5)
+    backoff_base_s: float = Field(default=1.0, ge=0.0)
+    backoff_max_s: float = Field(default=8.0, ge=0.0)
+    retry_same_model_on_status: list[int] = Field(default_factory=lambda: [429, 503])
+    # Max seconds to wait for a free local requests_per_minute slot before falling back
+    rate_limit_max_wait_s: float = Field(default=5.0, ge=0.0)
 
 
 class BudgetLimits(BaseModel):

@@ -147,7 +147,7 @@ models:
       verification_status: unverified
     limits:
       max_concurrency: 5
-      requests_per_minute: 60
+      requests_per_minute: 60  # UNVERIFIED: aplicado por el router (ADR-007); ajusta al límite RPM vigente de tu tier en AI Studio
       timeout_s: 120
 
   - id: claude-strong

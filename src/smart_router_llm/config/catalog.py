@@ -631,6 +631,7 @@ class DynamicCatalogManager:
         mark_performance_verified: bool | None = None,
         quality_default: float | None = None,
         timeout_s: float | None = None,
+        requests_per_minute: int | None = None,
         allowed_privacy_levels: list[PrivacyLevel] | None = None,
     ) -> ModelEntry:
         """Update mutable fields of a registered model and hot-reload."""
@@ -712,6 +713,9 @@ class DynamicCatalogManager:
             updated.quality_profile.default = quality_default
         if timeout_s is not None:
             updated.limits.timeout_s = timeout_s
+        if requests_per_minute is not None:
+            # 0 clears the local requests/min limit
+            updated.limits.requests_per_minute = requests_per_minute or None
         if allowed_privacy_levels is not None:
             updated.privacy.allowed_levels = allowed_privacy_levels
 

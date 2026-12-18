@@ -84,6 +84,13 @@ escalation:
     - schema_violation
     - empty_response
     - client_validator_failed
+  # ADR-007: reintento en el mismo modelo con backoff exponencial antes de escalar
+  same_model_retries: 2
+  backoff_base_s: 1.0
+  backoff_max_s: 8.0
+  retry_same_model_on_status: [429, 503]
+  # Espera máxima por un hueco de limits.requests_per_minute antes de escalar sin gastar cuota
+  rate_limit_max_wait_s: 5.0
 
 # Presupuestos globales y por aplicación (Fase 1-2)
 budgets:

@@ -201,6 +201,8 @@ class UpdateModelRequest(BaseModel):
     mark_performance_verified: bool | None = None
     quality_default: float | None = Field(default=None, ge=0.0, le=1.0)
     timeout_s: float | None = Field(default=None, gt=0.0)
+    # 0 = sin límite local de peticiones/min
+    requests_per_minute: int | None = Field(default=None, ge=0)
     allowed_privacy_levels: list[PrivacyLevel] | None = None
 
 
@@ -223,6 +225,29 @@ def _ascii_safe_header(value: str, max_len: int = 240) -> str:
     cleaned = value.replace("\r", " ").replace("\n", " ").strip()
     encoded = cleaned.encode("ascii", errors="replace").decode("ascii")
     return encoded[:max_len]
+
+
+_LOCAL_ONLY_HEADERS = ("x-local-only", "x-smartrouter-local-only")
+_TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"0", "false", "no", "off"}
+
+
+def _parse_local_only_header(headers: Any) -> bool:
+    """Return True if any local-only header is truthy; reject ambiguous values with 400."""
+    result = False
+    for name in _LOCAL_ONLY_HEADERS:
+        raw = headers.get(name)
+        if raw is None or raw.strip() == "":
+            continue
+        value = raw.strip().lower()
+        if value in _TRUTHY:
+            result = True
+        elif value not in _FALSY:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Valor inválido en cabecera '{name}': use true/false.",
+            )
+    return result
 
 
 def _extract_routing_metadata(
@@ -255,9 +280,17 @@ def _extract_routing_metadata(
         body_data = request_body.smart_router.model_dump(exclude_unset=True)
         merged.update(body_data)
 
+    local_only = _parse_local_only_header(headers)
+
     try:
         if "privacy" in merged and isinstance(merged["privacy"], str):
             merged["privacy"] = PrivacyLevel(merged["privacy"].lower())
+        if local_only:
+            # Hard override: `x-local-only: true` can only tighten privacy, never relax it
+            # (body `smart_router.privacy` does not win here).
+            current = merged.get("privacy", PrivacyLevel.PUBLIC)
+            if current not in (PrivacyLevel.PRIVATE, PrivacyLevel.RESTRICTED):
+                merged["privacy"] = PrivacyLevel.PRIVATE
         if "priority" in merged and isinstance(merged["priority"], str):
             merged["priority"] = Priority(merged["priority"].lower())
         if "task_type" in merged and isinstance(merged["task_type"], str):
@@ -544,6 +577,7 @@ async def router_models_detail(
                 "quality_default": m.quality_profile.default,
                 "quality_status": str(m.quality_profile.verification_status),
                 "timeout_s": m.limits.timeout_s,
+                "requests_per_minute": m.limits.requests_per_minute,
                 "has_unverified_data": m.has_unverified_data,
                 "unverified_fields": unverified_fields,
                 "unverified_summary_es": _unverified_summary_es(unverified_fields),
@@ -737,6 +771,7 @@ async def update_model(
             mark_performance_verified=body.mark_performance_verified,
             quality_default=body.quality_default,
             timeout_s=body.timeout_s,
+            requests_per_minute=body.requests_per_minute,
             allowed_privacy_levels=body.allowed_privacy_levels,
         )
     except KeyError as exc:
