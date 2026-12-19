@@ -22,6 +22,13 @@ from smart_router_llm.providers.base import (
 from smart_router_llm.schemas.config import ModelEntry
 from smart_router_llm.schemas.openai import ChatCompletionRequest
 
+_OLLAMA_THINKING_PREFIXES: tuple[str, ...] = ("qwen3",)
+
+
+def _is_ollama_thinking_model(provider_model: str) -> bool:
+    """Return True for Ollama model families that emit hidden thinking chains by default."""
+    return provider_model.strip().lower().startswith(_OLLAMA_THINKING_PREFIXES)
+
 
 def _ns_to_ms(value: Any) -> int | None:
     if isinstance(value, (int, float)) and value >= 0:
@@ -127,6 +134,10 @@ class OllamaAdapter(ProviderAdapter):
             payload["format"] = fmt
         if request.tools:
             payload["tools"] = request.tools
+        if _is_ollama_thinking_model(model.provider_model):
+            # Avoid burning CPU tokens in hidden thinking chains or returning empty content
+            # on structured JSON extraction and short router health probes.
+            payload["think"] = False
         return payload
 
     async def complete(

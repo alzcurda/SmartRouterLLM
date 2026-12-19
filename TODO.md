@@ -1,7 +1,7 @@
 ﻿# TODO.md — Estado actual y próximos pasos de Smart Router LLM
 
-> **Última actualización:** 18/12/2026 · **Rama:** `main` · **Desplegado en DACNAS:** `ed7a0e7` + optimización de caché en `docker/Dockerfile`
-> **Entorno en vivo (DACNAS):** `http://192.168.1.147:8088/ui` (contenedor `smart-router-llm`, ~46.6 MiB RAM / 256 MiB, `healthy`)
+> **Última actualización:** 19/12/2026 · **Rama:** `main` · **Entorno:** `smart-router-llm` + `smart-router-ollama` (`qwen3:8b`, `num_ctx=8192`)
+> **Entorno en vivo (DACNAS):** `http://192.168.1.147:8088/ui` (contenedor `smart-router-llm`, ~47–52 MiB RAM / 256 MiB, `healthy`)
 
 ---
 
@@ -23,7 +23,7 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 ### Estado actual desplegado en DACNAS (`192.168.1.147:8088`)
 - **Clave maestra única en `.env`:** `SMART_ROUTER_API_KEY` (autenticación admin + derivación de clave Fernet para cifrar en SQLite). Ya se eliminaron `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` y `OPENAI_API_KEY` del `.env` de DACNAS (`0` claves de proveedor en variables de entorno).
 - **API Gateways configurados en SQLite:**
-  1. `ollama-local` (**Ollama Local**): `http://ollama:11434`, sin clave, `1 disponible / 1 registrado` (`qwen2.5:3b`).
+  1. `ollama-local` (**Ollama Local**): `http://ollama:11434`, sin clave, `1 disponible / 1 registrado` (`qwen3:8b`, `think=false` por defecto, `num_ctx=8192`, KV `q8_0`, `mem_limit: 11g`). Ver [estudio empírico en DACNAS](docs/benchmarks/dacnas-n150-ollama-2026-12.md) y [ADR-009](docs/decisions/ADR-009-modelo-local-unico-qwen3-8b-ollama.md).
   2. `gemini-default` (**Gemini API**): `https://generativelanguage.googleapis.com/v1beta/openai`, clave cifrada en SQLite (`Cifrada SQLite`, prefijo `AQ.Ab...Kw`), `73 disponibles / 3 registrados` (principal `gemini-3.8-flash` + respaldo `gemini-flash-fallback`).
 
 ---
@@ -52,7 +52,7 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 - [ ] **Re-ejecutar `Probar` en `gemini-3.8-flash`** en cuanto remita el pico `503 UNAVAILABLE` de Google para dejar `0` alertas de `unverified_model_data` (y revisar en `/ui` si quieres ajustar alguna tarifa a `0/0` capa gratuita).
 - [ ] **Revisar apartado 3 de *Modelos y Aprendizaje*** (*Shadow Mode y Cola en vivo*) y el **resto de pestañas de `/ui`**: *Resumen y Gasto*, *Decisiones*, *Probador (Estimate)* y *Claves API*.
 - [ ] **Siguiente mejora pendiente que comentaste:** *"De momento hacemos esto (API Gateways + selección de modelos), luego quiero hacer otra cosa"* — retomar esa idea nueva que querías añadir al router/panel.
-- [ ] **Descargar y probar modelos locales adicionales en Ollama (N150):** probar desde el botón `Descubrir modelos` → `ollama pull` los modelos comentados (`4B`, `8B`, `9B`, p. ej. `qwen3:4b`, `gemma3:4b`, `qwen3:8b`), registrarlos y ejecutar `Probar` para medir sus velocidades reales en CPU.
+- [x] **Descargar y probar modelos locales adicionales en Ollama (N150):** auditado hardware/térmica de DACNAS y probados 8 modelos (3B–14B) + cara a cara ligero (`qwen2.5:3b` vs `qwen3:4b`). Elegido **`qwen3:8b`** como modelo local único (`think=false` en `OllamaAdapter`, `OLLAMA_CONTEXT_LENGTH=8192`, `q8_0`, `11g`), eliminados los 7 modelos descartados (~35 GB liberados) y archivado en [docs/benchmarks/dacnas-n150-ollama-2026-12.md](docs/benchmarks/dacnas-n150-ollama-2026-12.md) y [ADR-009](docs/decisions/ADR-009-modelo-local-unico-qwen3-8b-ollama.md).
 
 ### Integración y operación
 - [ ] **Conectar el primer cliente real del homelab:** crear una API key con rol `client` en la pestaña *Claves API* y apuntar `market-advisor`, `professional-advisor` o `crowd-radar` a `http://smart-router-llm:8088/v1` (por `proxy-network`).
@@ -73,4 +73,4 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 
 - **Ruta en DACNAS:** `/home/dacnas/homelab/smart-router-llm` (`dacnas@192.168.1.147`)
 - **Panel web:** `http://192.168.1.147:8088/ui`
-- **Documentación clave:** [AGENTS.md](AGENTS.md) · [ADR-006](docs/decisions/ADR-006-catalogo-dinamico-gateways-sqlite.md) · [Guía de integración](docs/integration-guide.md)
+- **Documentación clave:** [AGENTS.md](AGENTS.md) · [ADR-006](docs/decisions/ADR-006-catalogo-dinamico-gateways-sqlite.md) · [ADR-009](docs/decisions/ADR-009-modelo-local-unico-qwen3-8b-ollama.md) · [Estudio Ollama N150](docs/benchmarks/dacnas-n150-ollama-2026-12.md) · [Guía de integración](docs/integration-guide.md)

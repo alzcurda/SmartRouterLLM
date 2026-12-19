@@ -127,3 +127,30 @@ smart-router-eval --url http://192.168.1.147:8088 train
 - **Alertas activas:** `GET /v1/router/alerts` (presupuesto, cuotas, tasa alta de escalados, datos `unverified`).
 - **Métricas Prometheus:** `GET /metrics` (requiere `Authorization: Bearer <API_KEY>`).
 - **Salud:** `GET /healthz`.
+
+---
+
+## 7. Plantilla de contexto para agentes (`AGENTS.md`)
+
+La regla global aplicable a todos los proyectos está configurada en `~/.gemini/config/rules/smart-router-llm.md`. En el `AGENTS.md` de cada aplicación cliente solo hace falta documentar sus particularidades (sus `tag`s, qué datos son privados y qué flujos son `batch` vs `interactive`).
+
+Ejemplo listo para copiar y adaptar (caso `professional-advisor`):
+
+```markdown
+## Integración con LLM (Smart Router LLM)
+
+Todas las llamadas a modelos de lenguaje de esta aplicación **deben pasar por Smart Router LLM** (API compatible con OpenAI). No integrar SDKs propietarios ni claves directas de Gemini/OpenAI/Anthropic en esta app.
+
+- **Endpoint:** variable de entorno `SMART_ROUTER_URL`
+  - Producción (Docker en DACNAS, red externa `proxy-network`): `http://smart-router-llm:8088/v1`
+  - Desarrollo local (LAN): `http://192.168.1.147:8088/v1`
+- **Autenticación:** `Authorization: Bearer $SMART_ROUTER_API_KEY` (clave `client` dedicada a `professional-advisor`, nunca la clave maestra ni hardcodeada).
+- **Cliente:** SDK oficial de OpenAI (o `httpx`) contra `POST /v1/chat/completions`, con timeout amplio (`>= 300 s` en tareas batch o privadas por posible ejecución en Ollama CPU).
+- **Selección de modelo y metadatos (`extra_body={"smart_router": {...}}` o cabeceras `X-SmartRouter-*`):**
+  - No fijar nombres concretos de modelo salvo excepción justificada; usar los alias `auto`, `auto-cheap`, `auto-fast`, `auto-best` o `auto-private`.
+  - **Privacidad obligatoria:** cualquier prompt que incluya CV, datos personales, salarios privados o notas del usuario debe usar `model="auto-private"` (o cabecera `x-local-only: true`). Solo textos públicos de ofertas pueden usar `privacy: "public"`.
+  - **Cola:** indicar `traffic_class: "batch"` en procesos en segundo plano y `"interactive"` cuando haya un usuario esperando.
+  - **Trazabilidad:** rellenar `tag` con el caso de uso (p. ej. `job_scoring`, `cv_match`, `cover_letter`) y `task_type` (`extraction`, `reasoning`, `summarization`, `writing`, `classification`).
+  - **Salidas JSON:** usar `response_format` y `smart_router.validation.require_valid_json: true` para habilitar escalado automático si el modelo falla el formato.
+- **Limitación actual:** Smart Router LLM no expone `/v1/embeddings`; si se requieren embeddings, gestionarlos fuera del router.
+```
