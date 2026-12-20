@@ -36,8 +36,8 @@ La complejidad para el usuario debe reducirse a **declarar qué modelos y licenc
 
 Es el entorno inicial, **no una restricción de diseño** más allá de la eficiencia de recursos.
 
-- Mini PC Beelink con Intel N150 (4 núcleos, sin GPU dedicada), 16 GB RAM DDR4 single-channel, Ubuntu headless, Docker + Docker Compose + CasaOS.
-- Ya corren ~14 contenedores (Jellyfin, Radarr, Sonarr, qBittorrent, Nginx Proxy Manager, Portainer, etc.). **Smart Router LLM debe ser ligero**: objetivo < 200 MB de RAM en reposo y mínimo uso de CPU. El peso computacional lo llevan Ollama y las APIs externas.
+- Servidor doméstico / mini PC de bajo consumo (4 núcleos CPU sin GPU dedicada), 16 GB RAM, Ubuntu headless, Docker + Docker Compose.
+- Comparte recursos con otros contenedores existentes. **Smart Router LLM debe ser ligero**: objetivo < 200 MB de RAM en reposo y mínimo uso de CPU. El peso computacional lo llevan Ollama y las APIs externas.
 - Ollama local (CPU) con modelos de ~4B y ~9B parámetros cuantizados. Los tiempos por petición larga pueden ir de minutos a decenas de minutos; el router **debe conocer y estimar esa latencia**.
 - Clientes iniciales: aplicaciones propias con workers asíncronos (batch) y, más adelante, interfaces de chat.
 

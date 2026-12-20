@@ -6,7 +6,7 @@
 
 ## Contexto
 
-Smart Router LLM actuará como gateway y motor de decisión de modelos de IA. Su primer entorno de despliegue es un mini PC Beelink con Intel N150 (4 núcleos, sin GPU dedicada), 16 GB de RAM DDR4 single-channel y ~14 contenedores Docker ya en ejecución bajo Ubuntu headless + CasaOS.
+Smart Router LLM actuará como gateway y motor de decisión de modelos de IA. Su primer entorno de despliegue es un servidor / mini PC de bajo consumo (4 núcleos CPU sin GPU dedicada), 16 GB de RAM y múltiples contenedores Docker ya en ejecución bajo Linux headless.
 
 Restricciones clave de `AGENTS.md`:
 

@@ -1,13 +1,9 @@
-# Smart Router LLM + Ollama — Docker Compose reproducible para DACNAS (CasaOS)
-#
-# Puertos DACNAS verificados:
-#   8080 (qBittorrent), 8085 (market-advisor), 8086 (professional-advisor),
-#   8087 (crowd-radar) -> Smart Router LLM usa el puerto libre 8088.
+# Smart Router LLM + Ollama — Docker Compose reproducible
 #
 # Redes:
 #   - `smart_router_net`: red interna aislada compartida únicamente con Ollama.
-#   - `proxy-network`: red externa de DACNAS para que market-advisor,
-#     professional-advisor, crowd-radar y NPM lleguen a `http://smart-router-llm:8088`.
+#   - `proxy-network`: red externa opcional para conectar aplicaciones cliente
+#     y un reverse proxy hacia `http://smart-router-llm:8088`.
 #
 # Uso:
 #   docker compose -f docker/docker-compose.yml --env-file .env up -d --build
@@ -84,12 +80,12 @@ x-casaos:
   architectures:
     - amd64
   main: smart-router-llm
-  author: dacnas
+  author: smart-router-llm
   category: Utilities
   description:
     en_us: Lightweight OpenAI-compatible AI model router (Ollama local + cloud APIs).
     es_es: Router ligero de modelos de IA compatible con OpenAI (Ollama local + APIs cloud).
-  developer: alzcurda
+  developer: smart-router-llm
   title:
     en_us: Smart Router LLM
     es_es: Smart Router LLM

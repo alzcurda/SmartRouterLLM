@@ -20,7 +20,7 @@ async def test_multi_app_sqlite_api_keys_lifecycle_and_rbac(
         return_value=httpx.Response(
             200,
             json={
-                "message": {"role": "assistant", "content": "OK para market-advisor"},
+                "message": {"role": "assistant", "content": "OK para sample-app"},
                 "done": True,
                 "prompt_eval_count": 15,
                 "eval_count": 6,
@@ -28,11 +28,11 @@ async def test_multi_app_sqlite_api_keys_lifecycle_and_rbac(
         )
     )
 
-    # 1. Admin creates a client key for market-advisor
+    # 1. Admin creates a client key for sample-app
     r_create = await client.post(
         "/v1/router/keys",
         headers=auth_headers,
-        json={"app_name": "market-advisor", "role": "client"},
+        json={"app_name": "sample-app", "role": "client"},
     )
     assert r_create.status_code == 201
     created = r_create.json()
@@ -41,7 +41,7 @@ async def test_multi_app_sqlite_api_keys_lifecycle_and_rbac(
     assert client_token.startswith("sr_")
     client_headers = {"Authorization": f"Bearer {client_token}"}
 
-    # 2. Client key works on /v1/chat/completions and attributes usage to 'market-advisor'
+    # 2. Client key works on /v1/chat/completions and attributes usage to 'sample-app'
     r_chat = await client.post(
         "/v1/chat/completions",
         headers=client_headers,
@@ -51,7 +51,7 @@ async def test_multi_app_sqlite_api_keys_lifecycle_and_rbac(
     did = r_chat.headers["X-SmartRouter-Decision-Id"]
     r_dec = await client.get(f"/v1/router/decisions/{did}", headers=client_headers)
     assert r_dec.status_code == 200
-    assert r_dec.json()["app"] == "market-advisor"
+    assert r_dec.json()["app"] == "sample-app"
 
     # 3. Client key is forbidden (403) from creating or listing keys
     assert (await client.get("/v1/router/keys", headers=client_headers)).status_code == 403

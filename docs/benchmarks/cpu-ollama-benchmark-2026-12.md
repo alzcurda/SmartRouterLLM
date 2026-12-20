@@ -1,27 +1,26 @@
-# Estudio empírico de modelos locales Ollama en DACNAS (Intel N150)
+# Estudio empírico de modelos locales Ollama en CPU de bajo consumo
 
 > **Fecha:** 18–20 de diciembre de 2026  
-> **Host:** DACNAS (`192.168.1.147`) — Beelink mini PC con Intel N150  
+> **Host de referencia:** Mini PC doméstico con CPU de 4 núcleos (AVX2, sin GPU dedicada) y 16 GB RAM  
 > **Runtime:** Docker `smart-router-ollama` (`ollama 0.40.23`), inferencia 100 % CPU  
 > **Decisiones derivadas:** [ADR-009](../decisions/ADR-009-modelo-local-unico-qwen3-8b-ollama.md) (reemplazada) y [ADR-010](../decisions/ADR-010-migracion-modelo-local-mimo-v2-6-9b.md) (vigente)
 
-Este documento archiva la auditoría de hardware, las cuatro baterías reales de pruebas (con un solo modelo cargado en memoria cada vez) y el análisis térmico que motivaron primero la elección de `qwen3:8b` y, tras la Ronda 2 y el desempate final, la migración a **`mimo-v2.6:9b`** como modelo local único en **Smart Router LLM**.
+Este documento archiva la auditoría de hardware, las cuatro baterías reales de pruebas (con un solo modelo cargado en memoria cada vez) y el análisis térmico que motivaron primero la elección de `qwen3:8b` y, tras la Ronda 2 y el desempate final, la migración a **`mimo-v2.6:9b`** como modelo local único en el entorno de referencia de **Smart Router LLM**.
 
 ---
 
-## 1. Auditoría de hardware y recursos de DACNAS
+## 1. Auditoría de hardware y recursos del servidor de referencia
 
 | Recurso | Total / Especificación | Uso en reposo | Disponible real | Notas |
 | :--- | :--- | :---: | :---: | :--- |
-| **CPU** | Intel N150 (4 núcleos / 4 hilos, 0,7–3,6 GHz) | 2–3 % (`load avg: 0,12`) | ~97–98 % | Instrucciones `AVX2`, `AVX-VNNI`, `FMA`, `F16C`. Caché L2 `2M` / L3 `6M`. Gobernador `powersave`, `no_turbo=0`, `max_perf_pct=100`. |
-| **Energía (RAPL)** | `intel-rapl:0` | — | — | TDP nominal `6 W`, pero Beelink lo configura con **`PL1 = 15 W`** sostenidos, **`PL2 = 20 W`** pico y `peak_power = 78 W`. |
-| **Térmica** | `thermal_zone2` (`x86_pkg_temp`) | `39–40 °C` | — | Techo de throttling del firmware: **`90,0 °C`**. `TjMax` oficial Intel N150: **`105 °C`**. |
+| **CPU** | x86_64 de bajo consumo (4 núcleos / 4 hilos, 0,7–3,6 GHz) | 2–3 % (`load avg: 0,12`) | ~97–98 % | Instrucciones `AVX2`, `AVX-VNNI`, `FMA`, `F16C`. Caché L2 `2M` / L3 `6M`. Gobernador `powersave`, `no_turbo=0`, `max_perf_pct=100`. |
+| **Energía (RAPL)** | `intel-rapl:0` | — | — | TDP nominal `6 W`, configurado por el fabricante con **`PL1 = 15 W`** sostenidos, **`PL2 = 20 W`** pico y `peak_power = 78 W`. |
+| **Térmica** | `thermal_zone2` (`x86_pkg_temp`) | `39–40 °C` | — | Techo de throttling del firmware: **`90,0 °C`**. `TjMax` oficial: **`105 °C`**. |
 | **RAM** | `14,89 GiB` utilizables (`16 GB` DDR4 *single-channel*) | `2,3 GiB` (~15 %) | **`12,6 GiB`** (`MemAvailable`) | ~`10 GiB` en caché de disco reclamable; PSI memoria `0,00`. |
 | **Swap** | `4,0 GiB` (`/swap.img`) | `24 KiB` (0 %) | `4,0 GiB` | Sin presión de swapping en reposo. |
-| **Disco `/`** | `466 GB` | `33 GB` (8 %) antes de pruebas | `414 GB` | Aloja `/var/lib/docker/volumes/smart-router-llm_ollama_models`. Con los 8 modelos subió a `69 GB` (`378 GB` libres); tras dejar solo `qwen3:8b`, quedó en **`36 GB` usados / `410 GB` libres (9 %)**. |
-| **Disco `/DATA`** | `916 GB` | `278 GB` (31 %) | `639 GB` | Almacenamiento multimedia/datos. |
-| **iGPU** | Intel Alder Lake-N (`/dev/dri/renderD128`) | 0 % | Presente en host | Sin *passthrough* al contenedor `smart-router-ollama`. |
-| **Docker** | 16 contenedores activos | ~`1,23 GiB` RAM | — | Mayores en reposo: `jellyfin` (`230 MiB`), `sonarr` (`178 MiB`), `smart-router-ollama` (`173 MiB`), `radarr` (`124 MiB`), `npm` (`98 MiB`), `smart-router-llm` (`52 MiB / 256 MiB`). |
+| **Disco `/`** | `466 GB` | `33 GB` (8 %) antes de pruebas | `414 GB` | Aloja el volumen `ollama_models`. Con los 8 modelos subió a `69 GB`; tras dejar un solo modelo quedó en ~`36–38 GB`. |
+| **iGPU** | Gráfica integrada (no dedicada) | 0 % | Presente en host | Sin *passthrough* al contenedor `smart-router-ollama`. |
+| **Docker** | ~16 contenedores activos | ~`1,23 GiB` RAM | — | Servicios auxiliares previos en reposo; `smart-router-ollama` (`173 MiB`), `smart-router-llm` (`~48–52 MiB / 256 MiB`). |
 
 ---
 
@@ -61,7 +60,7 @@ mem_limit: 11g
 ### Qué se probó y cómo se validó
 - **Condiciones controladas:** ejecución secuencial estricta con **un solo modelo cargado a la vez** (`keep_alive: 0` + `ollama stop` + espera a `ollama ps` vacío antes y después), `num_ctx=8192`, `temperature=0` (determinista), esquema JSON estricto por parámetro `format` y `think=false` verificado con `thinking_chars=0` en los modelos con razonamiento.
 - **Telemetría real cada `1,5 s`:** `MemAvailable` real en `/proc/meminfo`, uso de `swap`, memoria reportada por `ollama ps`/cgroup, temperatura del paquete CPU (`x86_pkg_temp`) y métricas nativas de Ollama (`load_duration`, `prompt_eval_duration`, `eval_duration`).
-- **Dos baterías complementarias enfocadas en el uso real del homelab** (extracción desde PDFs en `market-advisor` / `crowd-radar`, ofertas de empleo/correos/HTML en `professional-advisor`, y tareas pequeñas/masivas descargadas de APIs gratuitas):
+- **Dos baterías complementarias enfocadas en cargas típicas reales** (extracción desde PDFs, análisis de ofertas de empleo/correos/HTML, y tareas pequeñas/masivas descargadas de APIs gratuitas):
   - **Baterías 1 y 3 (largas, `10` puntos + `T3_think`):** `T1` (carga fría + clasificación de ticket urgente), `T2` (extracción contractual JSON con cifras distractoras, cita literal exacta carácter por carácter y trampa `null`) y `T3` (razonamiento multi-restricción entre 3 proveedores, probada tanto con `think=false` como con `think=true`).
   - **Baterías 2 y 4 (cortas, `34` puntos, `L1`–`L5`):** clasificación en lote de 4 tickets (`L1`), factura con trampa `null` (`L2`), oferta laboral (`L3`), resumen fiel en 3 puntos (`L4`) y filtrado de ítems cancelados + suma exacta (`L5`).
 - **Inspección cualitativa obligatoria:** la puntuación automática no basta (por ejemplo, en `T3` valida solo `winner`/`disqualified`). Siempre se revisan a mano `evidence_importe` (detectando negritas Markdown `**...**` en `ministral-3:8b`) y `reason_short` (detectando cifras inventadas o interpretaciones erróneas de reglas).
@@ -116,7 +115,7 @@ Para comprobar si `qwen2.5:3b` fallaba solo por el peso de la Batería 1, se eje
 | :--- | :---: | :---: | :--- |
 | **L1 — Clasificación lote** *(4 tickets)* | `11/12` (`34,16 s`) | **`12/12`** (`45,22 s`) | `3b` marcó una pregunta de horario como prioridad `media` (esperada `baja`). |
 | **L2 — Extracción factura corta** *(+ `null`)* | `6/6` (`23,15 s`) | `6/6` (`31,45 s`) | Ambos perfectos (incluido `numero_pedido: null`). |
-| **L3 — Oferta laboral** *(estilo `crowd-radar`)* | `7/7` (`26,03 s`) | `7/7` (`36,06 s`) | Ambos perfectos. |
+| **L3 — Oferta laboral** *(extracción estructurada)* | `7/7` (`26,03 s`) | `7/7` (`36,06 s`) | Ambos perfectos. |
 | **L4 — Resumen fiel en 3 puntos** | `5/5` (`26,26 s`) | `5/5` (`42,91 s`) | Ambos cumplen; `4b` redactó un resumen más completo. |
 | **L5 — Filtro negativo + suma exacta** | **`1/4`** (`13,89 s`) | **`4/4`** (`20,99 s`) | **`3b` omitió en silencio el 4.º ítem válido** (`Cable red Cat6: 10.50 EUR`) tras descartar `Teclado USB (CANCELADO)`, devolviendo `49.50` en vez de `60.00`. |
 | **TOTAL** | **`30/34`** | **`34/34`** | |
@@ -157,13 +156,13 @@ Tras aparecer nuevos modelos Q4 con capacidades multimodales y 256K de contexto 
 
 ## 7. Batería 4 — Desempate final (`qwen3:8b` vs `qwen3.5:9b` vs `mimo-v2.6:9b`, tareas cortas L1–L5)
 
-Descartados `ministral-3:8b` y `gemma4:12b-it-qat`, se ejecutó exactamente la misma batería ligera de **5 tareas cortas en español** (`34` puntos, `think=false`, `num_ctx=8192`, `thinking_chars=0` en todos los casos) para desempatar los 3 finalistas en casos cotidianos (`crowd-radar`, facturas, ofertas de empleo, resúmenes, filtro negativo + suma):
+Descartados `ministral-3:8b` y `gemma4:12b-it-qat`, se ejecutó exactamente la misma batería ligera de **5 tareas cortas en español** (`34` puntos, `think=false`, `num_ctx=8192`, `thinking_chars=0` en todos los casos) para desempatar los 3 finalistas en casos cotidianos (tickets, facturas, ofertas de empleo, resúmenes, filtro negativo + suma):
 
 | Tarea | `qwen3:8b` *(no-think)* | `qwen3.5:9b` *(no-think)* | **`mimo-v2.6:9b`** *(no-think)* | Detalle |
 | :--- | :---: | :---: | :---: | :--- |
 | **L1 — Clasificación lote** *(4 tickets)* | `11/12` (`83,7 s` · 154 tok) | `11/12` (`99,1 s` · 181 tok) | **`12/12`** (**`68,1 s`** · 86 tok) | `qwen3:8b` y `qwen3.5:9b` marcaron la consulta de horario (`id=3`) como `media` en vez de `baja`. |
 | **L2 — Extracción factura corta** *(+ `null`)* | `6/6` (`59,7 s`) | `6/6` (`62,8 s`) | `6/6` (**`58,1 s`**) | Los 3 perfectos (`numero_pedido: null`). |
-| **L3 — Oferta laboral** *(estilo `professional-advisor`)* | `7/7` (`64,7 s`) | `7/7` (`70,6 s`) | `7/7` (**`61,1 s`**) | Los 3 perfectos. |
+| **L3 — Oferta laboral** *(extracción estructurada)* | `7/7` (`64,7 s`) | `7/7` (`70,6 s`) | `7/7` (**`61,1 s`**) | Los 3 perfectos. |
 | **L4 — Resumen fiel en 3 puntos** | `5/5` (`74,4 s`) | `5/5` (`77,0 s`) | `5/5` (**`68,3 s`**) | Los 3 fieles y concisos. |
 | **L5 — Filtro negativo + suma exacta** | `4/4` (`32,8 s`) | `4/4` (`30,2 s`) | `4/4` (**`29,2 s`**) | Los 3 devolvieron `60.0`. |
 | **TOTAL** | `33/34` | `33/34` | **`34/34`** | |
@@ -175,8 +174,8 @@ Además de un *prefill* más ágil en documentos largos, **`mimo-v2.6:9b` emite 
 
 ## 8. Análisis térmico: ¿riesgo de incendio? Limitación por tiempo vs por núcleos
 
-- **Seguridad física:** el Intel N150 consume `15 W` sostenidos (`PL1`) bajo carga extrema y dispone de doble protección hardware: **throttling a `90 °C`** (por eso 7 modelos se clavaron exactamente en `90,0 °C`) y **apagado automático a `105 °C` (`TjMax`)**. No supone riesgo de incendio, y en reposo vuelve rápidamente a `~40 °C`.
-- **Causa real de los 90 °C:** Beelink desbloquea el chip a `15 W` (2,5× su TDP nominal de `6 W`) y la Batería 1 mantuvo los 4 núcleos al 100 % con `AVX2` durante más de 1 hora sin pausa.
+- **Seguridad física:** la CPU consume `15 W` sostenidos (`PL1`) bajo carga extrema y dispone de doble protección hardware: **throttling a `90 °C`** (por eso 7 modelos se clavaron exactamente en `90,0 °C`) y **apagado automático a `105 °C` (`TjMax`)**. No supone riesgo de incendio, y en reposo vuelve rápidamente a `~40 °C`.
+- **Causa real de los 90 °C:** el fabricante desbloquea el chip a `15 W` (2,5× su TDP nominal de `6 W`) y la Batería 1 mantuvo los 4 núcleos al 100 % con `AVX2` durante más de 1 hora sin pausa.
 - **Limitación por tiempo (*cooldown* / espaciado) vs limitación de núcleos:**
   - **Limitar por tiempo** (encolar procesos nocturnos con pausa/enfriamiento entre peticiones, p. ej. `requests_per_minute` o ventana batch) **no reduce** el pico instantáneo de `90 °C` *dentro* de una sola petición de 3–4 minutos, pero **sí evita** el calor acumulado durante horas seguidas, sin sacrificar velocidad por petición.
   - **Limitar núcleos/hilos** (`OLLAMA_NUM_THREADS=2` o `3`, o `cpus` en Docker) o bajar `PL1` en el host es lo único que reduce el **pico instantáneo** durante una inferencia larga (a costa de algo de velocidad de *prefill*; en *decode* afecta menos por el cuello de banda *single-channel*).
@@ -187,12 +186,12 @@ Además de un *prefill* más ágil en documentos largos, **`mimo-v2.6:9b` emite 
 ## 9. Decisión final y lecciones aprendidas
 
 1. **Modelo local único vigente: `mimo-v2.6:9b` (`6,6 GB` en disco, [ADR-010](../decisions/ADR-010-migracion-modelo-local-mimo-v2-6-9b.md)).**
-   - Validado específicamente para las cargas reales del homelab: **extracción desde PDFs** (`market-advisor`, `crowd-radar`), **ofertas de empleo/correos/HTML** (`professional-advisor`) y **descarga de tareas pequeñas/masivas** fuera de las cuotas gratuitas de APIs cloud.
+   - Validado específicamente para las cargas objetivo de este entorno: **extracción desde PDFs**, **ofertas de empleo/correos/HTML** y **descarga de tareas pequeñas/masivas** fuera de las cuotas gratuitas de APIs cloud.
    - Único modelo de las cuatro baterías en obtener **pleno absoluto**: **`10/10`** en Batería 3 (con `think=false`, `-17,5 %` en T2 y `-19,3 %` en T3 frente a `qwen3:8b`), **`3/3` exacto (`88,0 vs 76,5`)** en `T3_think` (`242,2 s`, más rápido que `qwen3:8b`) y **`34/34`** en Batería 4 (`284,7 s`, más rápido en las 5 tareas).
    - Añade **`vision`** nativa (proyector CLIP 456M) y **`256K`** de contexto nativo (acotado a `8192` en Ollama para preservar RAM).
-   - Deja **`5,50 GiB` libres** en DACNAS con **`0` swap nuevo**, manteniendo el resto del homelab con amplio margen.
-   - *Nota práctica:* en razonamiento complejo con `think=false` puede cometer pequeños lapsus en la explicación textual; cuando una tarea exija aritmética o reglas encadenadas estrictas, conviene activar `think=true` o escalar a cloud (`gemini-3.8-flash`).
-2. **Descartados y eliminados de DACNAS (quedando `/` en `38 GB` usados / `409 GB` libres, `9 %`):**
+   - Deja **`5,50 GiB` libres** en el servidor con **`0` swap nuevo**, manteniendo el resto de servicios con amplio margen.
+   - *Nota práctica:* en razonamiento complejo con `think=false` puede cometer pequeños lapsus en la explicación textual; cuando una tarea exija aritmética o reglas encadenadas estrictas, conviene activar `think=true` o escalar a cloud.
+2. **Descartados y eliminados del servidor:**
    - `qwen2.5:3b`: errores silenciosos al filtrar listas (L5: `1/4`).
    - `qwen3:4b`: falló `null` e inventó cifras en documentos de ~850–1.850 tokens.
    - `gemma3:4b`: errores graves de comprensión (`positivo` en error 500) y fidelidad en T3.

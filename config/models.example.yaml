@@ -11,7 +11,7 @@ schema_version: 1
 
 models:
   # ---------------------------------------------------------------------------
-  # 1. Modelos locales en Ollama (CPU Intel N150) — Coste free_local
+  # 1. Modelos locales en Ollama (CPU) — Coste free_local
   # ---------------------------------------------------------------------------
   - id: ollama-small-4b
     enabled: true

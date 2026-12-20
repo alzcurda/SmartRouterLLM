@@ -6,7 +6,7 @@
 
 ## Contexto
 
-Durante la validación en vivo en DACNAS con la API de Google Gemini se observaron tres problemas derivados del catálogo que devuelve `/v1beta/openai/models`:
+Durante la validación en vivo con la API de Google Gemini se observaron tres problemas derivados del catálogo que devuelve `/v1beta/openai/models`:
 
 1. **Modelos no aptos mezclados:** devuelve 75 entradas incluyendo embeddings, audio nativo (`live`), TTS, generación de imagen y vídeo (`genie-4`, `veo`, `nano-banana`).
 2. **Modelos retirados o sin cuota listados igualmente:** modelos como `gemini-4-argon` (`404` para usuarios nuevos) o `gemini-4-carbon` (`429` cuota 0 en capa gratuita) aparecen como disponibles hasta que se invocan.

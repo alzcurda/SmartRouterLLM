@@ -8,7 +8,7 @@
 
 `AGENTS.md` pide verificar el estado actual de los proyectos existentes antes de reutilizarlos o reinventar la rueda —en particular **LiteLLM**, **RouteLLM**, **Semantic Router** y alternativas ligeras— y documentar por qué se reutiliza o se descarta cada uno, teniendo en cuenta:
 
-1. Límite de RAM en reposo **< 200 MB** en un Intel N150 con CasaOS.
+1. Límite de RAM en reposo **< 200 MB** en un servidor de bajo consumo.
 2. Necesidad de métricas de rendimiento detalladas en local (separando **tiempo de carga**, **prefill** y **decode** en Ollama).
 3. Necesidad de reglas duras auditables (privacidad, capacidades, presupuesto), estimación previa con rangos (`estimate`/`confirm`) y escalado automático por validación.
 
@@ -34,7 +34,7 @@
 - **Encaje con el proyecto:**
   - Resuelve clasificación semántica rápida de intención/tema a partir de ejemplos (*utterances*).
   - No es un gateway de proveedores ni un motor de políticas de coste/privacidad/latencia/escalado.
-  - Usar embeddings locales densos añadiría peso en RAM/CPU en el N150; sin embargo, su soporte disperso o híbrido puede resultar útil en Fase 3 para inferir `task_type` o complejidad sin invocar un LLM.
+  - Usar embeddings locales densos añadiría peso en RAM/CPU en hardware modesto; sin embargo, su soporte disperso o híbrido puede resultar útil en Fase 3 para inferir `task_type` o complejidad sin invocar un LLM.
 - **Veredicto:** **Descartado para Fases 1 y 2.** Reconsiderable como componente **opcional** dentro de un `Scorer` enchufable en Fase 3.
 
 ### 4. Gateways alternativos (Bifrost, Respan OSS, Portkey, Helicone, Kong/APISIX)
@@ -59,7 +59,7 @@ Implementar **adaptadores propios y delgados sobre `httpx.AsyncClient`** detrás
    - Aunque Ollama expone `/v1/chat/completions`, elegimos su endpoint nativo `/api/chat` porque:
      - Soporta igualmente mensajes de chat, `stream`, `tools` y `format` con **JSON Schema** estricto.
      - Devuelve además métricas exactas en nanosegundos: `load_duration`, `prompt_eval_duration`, `eval_duration`, `prompt_eval_count` y `eval_count`.
-   - Estas métricas permiten **medir y calibrar automáticamente** la velocidad real de prefill, decode y carga en frío del Intel N150 sin instrumentación externa.
+   - Estas métricas permiten **medir y calibrar automáticamente** la velocidad real de prefill, decode y carga en frío del servidor local sin instrumentación externa.
 2. **`OpenAICompatibleAdapter` (`POST /chat/completions`):**
    - Cubre con un único adaptador: **OpenAI**, **Google Gemini** (vía su endpoint oficial OpenAI-compatible `https://generativelanguage.googleapis.com/v1beta/openai/`), **Mistral**, **DeepSeek**, **Groq**, **OpenRouter**, **vLLM**, **llama.cpp server**, etc.
    - Permite añadir nuevos proveedores compatibles únicamente declarando su `endpoint` y variable de entorno en YAML.

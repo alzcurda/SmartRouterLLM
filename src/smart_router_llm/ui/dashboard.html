@@ -348,7 +348,7 @@
         <div id="ollamaPullBar" class="hidden row" style="background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px;">
           <input id="ollamaPullInput" placeholder="Tag de Ollama a descargar (p. ej. qwen3:4b, gemma3:4b, qwen3:8b)" style="max-width: 360px;" />
           <button id="ollamaPullBtn" class="primary small">Descargar (ollama pull)</button>
-          <span class="kpi-label">Sugerencias N150:
+          <span class="kpi-label">Sugerencias CPU local:
             <a href="#" style="color:var(--accent);" onclick="document.getElementById('ollamaPullInput').value='qwen3:4b';return false;">qwen3:4b</a> ·
             <a href="#" style="color:var(--accent);" onclick="document.getElementById('ollamaPullInput').value='gemma3:4b';return false;">gemma3:4b</a> ·
             <a href="#" style="color:var(--accent);" onclick="document.getElementById('ollamaPullInput').value='qwen3:8b';return false;">qwen3:8b</a>
@@ -539,7 +539,7 @@
       <div class="card">
         <h3>Crear nueva API key para una aplicación o usuario</h3>
         <div class="row">
-          <input id="newKeyApp" placeholder="Nombre de la app (p. ej. market-advisor)" style="max-width: 280px;" />
+          <input id="newKeyApp" placeholder="Nombre de la app (p. ej. mi-app)" style="max-width: 280px;" />
           <select id="newKeyRole" style="max-width: 160px;">
             <option value="client">client (inferencia)</option>
             <option value="admin">admin (gestión)</option>

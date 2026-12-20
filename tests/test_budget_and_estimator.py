@@ -38,7 +38,7 @@ def test_estimator_models_prefill_dominance_on_long_cpu_prompts() -> None:
     assert est.latency_s.min <= est.latency_s.expected <= est.latency_s.max
     # Prefill should dominate over decode for 10k input tokens vs <=100 output tokens
     assert est.latency_breakdown_s.prefill.expected > est.latency_breakdown_s.decode.expected * 5
-    # Should reflect minutes-scale latency on N150 CPU (~10k / 6 tok/s > 1000 s)
+    # Should reflect minutes-scale latency on low-power CPU (~10k / 6 tok/s > 1000 s)
     assert est.latency_s.expected > 600.0
 
 
