@@ -8,17 +8,17 @@ Smart Router LLM expone una API compatible con OpenAI (`POST /v1/chat/completion
 
 ## 1. Endpoints de conexión
 
-- **Desde aplicaciones Docker en DACNAS (red `proxy-network`):**
+- **Desde aplicaciones Docker en la misma red compartida:**
   - Base URL OpenAI: `http://smart-router-llm:8088/v1`
-  - Panel web (LAN): `http://192.168.1.147:8088/ui`
-- **Desde tu red local (LAN):**
-  - Base URL OpenAI: `http://192.168.1.147:8088/v1`
+  - Panel web: `http://<host>:8088/ui`
+- **Desde tu red local o máquina de desarrollo:**
+  - Base URL OpenAI: `http://<host>:8088/v1`
 
 ---
 
 ## 2. Integración rápida con el SDK oficial de OpenAI (Python)
 
-Cualquier app existente (`market-advisor`, `professional-advisor`, `crowd-radar`, scripts propios o clientes de chat) se conecta cambiando solo `base_url` y `api_key`:
+Cualquier aplicación cliente (workers batch, servicios backend, scripts propios o clientes de chat) se conecta cambiando solo `base_url` y `api_key`:
 
 ```python
 import os
@@ -42,7 +42,7 @@ resp_priv = client.chat.completions.create(
     messages=[{"role": "user", "content": "Extrae fechas clave de este contrato interno."}],
     extra_body={
         "smart_router": {
-            "app": "professional-advisor",
+            "app": "mi-app",
             "privacy": "private",
             "traffic_class": "batch",
         }
@@ -80,7 +80,7 @@ Si tu cliente no soporta `extra_body`, puedes enviar los controles por cabeceras
 
 ```bash
 # Forzar ejecución local (comprueba X-SmartRouter-Provider: ollama)
-curl -s http://192.168.1.147:8088/v1/chat/completions -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
+curl -s http://<host>:8088/v1/chat/completions -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" -H "x-local-only: true" \
   -d '{"model":"auto","messages":[{"role":"user","content":"Hola"}]}' -D - | grep -i x-smartrouter
 ```
@@ -94,7 +94,7 @@ Cada respuesta incluye cabeceras explicativas (`X-SmartRouter-Decision-Id`, `X-S
 Si antes de lanzar una petición quieres saber **dónde se ejecutaría, cuánto costaría y cuánto tardaría**, llama a **`POST /v1/router/estimate`** (o envía `"smart_router": {"mode": "estimate"}` / cabecera `X-SmartRouter-Mode: estimate` a `/v1/chat/completions`). **No llama a ningún LLM** y cuesta `0,00 EUR`.
 
 ```bash
-curl -s -X POST http://192.168.1.147:8088/v1/router/estimate \
+curl -s -X POST http://<host>:8088/v1/router/estimate \
   -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
@@ -105,17 +105,17 @@ curl -s -X POST http://192.168.1.147:8088/v1/router/estimate \
   }'
 ```
 
-**Qué devuelve (`200 OK`):**
+**Qué devuelve (`200 OK`, ejemplo ilustrativo):**
 
 ```json
 {
   "decision_id": "dec_...",
   "status": "estimated",
-  "recommended_model": "ollama-local:mimo-v2.6-9b",
-  "summary_es": "Recomendado 'ollama-local:mimo-v2.6-9b': coste ~0.0000–0.0000 EUR, latencia ~40–75 s...",
+  "recommended_model": "ollama-local:<modelo-local>",
+  "summary_es": "Recomendado 'ollama-local:<modelo-local>': coste ~0.0000–0.0000 EUR, latencia ~XX–YY s...",
   "options": [
     {
-      "model_id": "ollama-local:mimo-v2.6-9b",
+      "model_id": "ollama-local:<modelo-local>",
       "provider": "ollama",
       "cost_type": "free_local",
       "estimated_cost_eur": {"min": 0.0, "expected": 0.0, "max": 0.0},
@@ -127,7 +127,7 @@ curl -s -X POST http://192.168.1.147:8088/v1/router/estimate \
   ],
   "rejected": [
     {
-      "model_id": "gemini-default:gemini-4-helium",
+      "model_id": "cloud:<modelo-cloud>",
       "rule": "privacy",
       "reason": "Privacidad 'private' no autorizada..."
     }
@@ -149,16 +149,16 @@ Si prefieres enviar el prompt una sola vez y decidir **al vuelo** si aprobar, ca
 
 ```bash
 # Aprobar el modelo recomendado:
-curl -s -X POST http://192.168.1.147:8088/v1/router/confirm/<decision_id> \
+curl -s -X POST http://<host>:8088/v1/router/confirm/<decision_id> \
   -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"action": "approve"}'
 
 # O cambiar de modelo sobre la marcha (o cancelar con {"action": "cancel"}):
-curl -s -X POST http://192.168.1.147:8088/v1/router/confirm/<decision_id> \
+curl -s -X POST http://<host>:8088/v1/router/confirm/<decision_id> \
   -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"action": "approve", "model_id": "ollama-local:mimo-v2.6-9b"}'
+  -d '{"action": "approve", "model_id": "ollama-local:<modelo-local>"}'
 ```
 
 ---
@@ -170,25 +170,25 @@ Si quieres comparar modelos, hacer pruebas controladas o exigir uno concreto, **
 **Paso 1 — Consultar qué modelos están disponibles:**
 
 ```bash
-curl -s http://192.168.1.147:8088/v1/models \
+curl -s http://<host>:8088/v1/models \
   -H "Authorization: Bearer $SMART_ROUTER_API_KEY"
 ```
 
 **Paso 2 — Invocar ese modelo directamente (`curl` o SDK OpenAI):**
 
 ```bash
-curl -s -X POST http://192.168.1.147:8088/v1/chat/completions \
+curl -s -X POST http://<host>:8088/v1/chat/completions \
   -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "ollama-local:mimo-v2.6-9b",
+    "model": "ollama-local:<modelo-local>",
     "messages": [{"role": "user", "content": "Responde en una frase qué es Docker."}]
   }'
 ```
 
 ```python
 resp = client.chat.completions.create(
-    model="ollama-local:mimo-v2.6-9b",  # o p. ej. "gemini-3.8-flash"
+    model="ollama-local:<modelo-local>",  # o cualquier ID devuelto por GET /v1/models
     messages=[{"role": "user", "content": "Responde en una frase qué es Docker."}],
 )
 ```
@@ -205,10 +205,10 @@ resp = client.chat.completions.create(
 - **Claves por aplicación (SQLite):** desde el panel web (`/ui` → pestaña **Claves API**) o mediante:
 
 ```bash
-curl -X POST http://192.168.1.147:8088/v1/router/keys \
+curl -X POST http://<host>:8088/v1/router/keys \
   -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"app_name": "market-advisor", "role": "client"}'
+  -d '{"app_name": "mi-app", "role": "client"}'
 ```
 
 La clave en claro se devuelve **una única vez** (en SQLite solo se almacena el hash SHA-256). Las claves `client` pueden llamar a `/v1/chat/completions`, `/v1/models` y endpoints de lectura, pero no pueden crear ni revocar otras claves.
@@ -219,16 +219,16 @@ La clave en claro se devuelve **una única vez** (en SQLite solo se almacena el 
 
 ```bash
 # 1. Estimar presupuesto de un lote antes de gastar tokens
-smart-router-eval --url http://192.168.1.147:8088 estimate config/golden_set.example.jsonl
+smart-router-eval --url http://<host>:8088 estimate config/golden_set.example.jsonl
 
 # 2. Ejecutar el lote (pide confirmación interactiva tras mostrar el presupuesto)
-smart-router-eval --url http://192.168.1.147:8088 run config/golden_set.example.jsonl
+smart-router-eval --url http://<host>:8088 run config/golden_set.example.jsonl
 
-# 3. Calibrar velocidades reales del N150 y calidades bayesianas desde SQLite
-smart-router-eval --url http://192.168.1.147:8088 calibrate
+# 3. Calibrar velocidades reales locales y calidades bayesianas desde SQLite
+smart-router-eval --url http://<host>:8088 calibrate
 
 # 4. Entrenar el clasificador ligero LearnedScorer
-smart-router-eval --url http://192.168.1.147:8088 train
+smart-router-eval --url http://<host>:8088 train
 ```
 
 ---
@@ -246,23 +246,23 @@ smart-router-eval --url http://192.168.1.147:8088 train
 
 La regla global aplicable a todos los proyectos está configurada en `~/.gemini/config/rules/smart-router-llm.md`. En el `AGENTS.md` de cada aplicación cliente solo hace falta documentar sus particularidades (sus `tag`s, qué datos son privados y qué flujos son `batch` vs `interactive`).
 
-Ejemplo listo para copiar y adaptar (caso `professional-advisor`):
+Ejemplo genérico listo para copiar y adaptar a cualquier aplicación cliente:
 
 ```markdown
 ## Integración con LLM (Smart Router LLM)
 
-Todas las llamadas a modelos de lenguaje de esta aplicación **deben pasar por Smart Router LLM** (API compatible con OpenAI). No integrar SDKs propietarios ni claves directas de Gemini/OpenAI/Anthropic en esta app.
+Todas las llamadas a modelos de lenguaje de esta aplicación **deben pasar por Smart Router LLM** (API compatible con OpenAI). No integrar SDKs propietarios ni claves directas de proveedores en esta app.
 
 - **Endpoint:** variable de entorno `SMART_ROUTER_URL`
-  - Producción (Docker en DACNAS, red externa `proxy-network`): `http://smart-router-llm:8088/v1`
-  - Desarrollo local (LAN): `http://192.168.1.147:8088/v1`
-- **Autenticación:** `Authorization: Bearer $SMART_ROUTER_API_KEY` (clave `client` dedicada a `professional-advisor`, nunca la clave maestra ni hardcodeada).
+  - Producción (Docker en la misma red): `http://smart-router-llm:8088/v1`
+  - Desarrollo local: `http://<host>:8088/v1`
+- **Autenticación:** `Authorization: Bearer $SMART_ROUTER_API_KEY` (clave `client` dedicada a esta aplicación, nunca la clave maestra ni hardcodeada).
 - **Cliente:** SDK oficial de OpenAI (o `httpx`) contra `POST /v1/chat/completions`, con timeout amplio (`>= 300 s` en tareas batch o privadas por posible ejecución en Ollama CPU).
 - **Selección de modelo y metadatos (`extra_body={"smart_router": {...}}` o cabeceras `X-SmartRouter-*`):**
   - No fijar nombres concretos de modelo salvo excepción justificada; usar los alias `auto`, `auto-cheap`, `auto-fast`, `auto-best` o `auto-private`.
-  - **Privacidad obligatoria:** cualquier prompt que incluya CV, datos personales, salarios privados o notas del usuario debe usar `model="auto-private"` (o cabecera `x-local-only: true`). Solo textos públicos de ofertas pueden usar `privacy: "public"`.
+  - **Privacidad obligatoria:** cualquier prompt que incluya datos personales o confidenciales debe usar `model="auto-private"` (o cabecera `x-local-only: true`). Solo textos públicos pueden usar `privacy: "public"`.
   - **Cola:** indicar `traffic_class: "batch"` en procesos en segundo plano y `"interactive"` cuando haya un usuario esperando.
-  - **Trazabilidad:** rellenar `tag` con el caso de uso (p. ej. `job_scoring`, `cv_match`, `cover_letter`) y `task_type` (`extraction`, `reasoning`, `summarization`, `writing`, `classification`).
+  - **Trazabilidad:** rellenar `tag` con el caso de uso (p. ej. `document_extract`, `ticket_classify`) y `task_type` (`extraction`, `reasoning`, `summarization`, `writing`, `classification`).
   - **Salidas JSON:** usar `response_format` y `smart_router.validation.require_valid_json: true` para habilitar escalado automático si el modelo falla el formato.
 - **Limitación actual:** Smart Router LLM no expone `/v1/embeddings`; si se requieren embeddings, gestionarlos fuera del router.
 ```

@@ -7,7 +7,7 @@ Router y gateway ligero de modelos de IA compatible con la API de OpenAI: un ún
 ## Estado del proyecto
 
 - **Fase 0 — Investigación y decisiones:** completada ([ADRs](docs/decisions/README.md), prototipos YAML y JSON Schema).
-- **Fase 1 — MVP determinista:** completada y verificada en producción en DACNAS (`~42 MiB` RAM).
+- **Fase 1 — MVP determinista:** completada y verificada en despliegue Docker ligero.
 - **Fase 2 — Estimación, costes y cola:** completada (`ModelAwareScheduler`, `estimate/batch`, `mode: confirm`, cuotas y `/v1/router/usage`).
 - **Fase 3 — Aprendizaje:** completada (feedback, exportación JSONL, calibración empírica, `LearnedScorer`, *shadow mode* y CLI `smart-router-eval`).
 - **Fase 4 — Producto:** completada:
@@ -91,7 +91,7 @@ curl -X POST http://127.0.0.1:8088/v1/chat/completions \
   -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "ollama-local:mimo-v2.6-9b",
+    "model": "ollama-local:<modelo-local>",
     "messages": [{"role": "user", "content": "Responde en una frase qué es Docker."}]
   }'
 ```
@@ -110,7 +110,6 @@ pytest -v
 - [docs/integration-guide.md](docs/integration-guide.md) — guía práctica de uso (`auto`, `estimate`, `confirm` y forzar modelo concreto).
 - [AGENTS.md](AGENTS.md) — visión, requisitos y hoja de ruta.
 - [docs/decisions/README.md](docs/decisions/README.md) — decisiones de arquitectura (ADRs).
-- [docs/benchmarks/dacnas-n150-ollama-2026-12.md](docs/benchmarks/dacnas-n150-ollama-2026-12.md) — estudio empírico de modelos locales en DACNAS.
 - [docs/schemas/request-metadata.schema.json](docs/schemas/request-metadata.schema.json) — contrato de metadatos de petición y estimación.
 
 ## Licencia

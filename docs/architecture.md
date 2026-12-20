@@ -8,11 +8,11 @@ Para ejemplos prácticos listos para copiar (`curl` y Python), consulta la [Guí
 
 ## 1. Visión general de la arquitectura
 
-Smart Router LLM corre como un único contenedor ligero (`smart-router-llm`, **~48 MiB RAM** en reposo, límite `256 MiB`) delante de los proveedores locales y en la nube:
+Smart Router LLM corre como un único contenedor ligero (`smart-router-llm`, puerto configurable, por defecto `8088`) delante de los proveedores locales y en la nube configurados en cada entorno:
 
-- **Red de entrada (`proxy-network` / LAN):** recibe peticiones compatibles con OpenAI de las aplicaciones cliente (`market-advisor`, `crowd-radar`, `professional-advisor`, scripts, chat) y tráfico de administración del panel `/ui`.
-- **Red interna aislada (`smart_router_net`):** comunica exclusivamente con `smart-router-ollama` (`mimo-v2.6:9b`, 100 % local, sin salida a Internet).
-- **Salida HTTPS externa:** solo se usa para APIs cloud (p. ej. Gemini) cuando la petición **no** está marcada como `private`/`restricted` ni lleva `x-local-only: true`.
+- **Red de entrada (red Docker compartida / LAN):** recibe peticiones compatibles con OpenAI de cualquier aplicación cliente (workers batch, servicios backend, scripts, interfaces de chat) y tráfico de administración del panel `/ui`.
+- **Red interna aislada (`smart_router_net`):** comunica exclusivamente con el servicio local de inferencia (por ejemplo, `ollama`, 100 % local, sin salida a Internet).
+- **Salida HTTPS externa:** solo se usa para APIs cloud compatibles con OpenAI configuradas por el usuario (por ejemplo, Gemini, OpenAI, Anthropic, Mistral…) cuando la petición **no** está marcada como `private`/`restricted` ni lleva `x-local-only: true`.
 
 ![Arquitectura general de Smart Router LLM](images/architecture-overview.png)
 
@@ -82,7 +82,7 @@ sequenceDiagram
 
     C->>API: GET /v1/models
     API-->>C: Lista de alias auto* y model_id exactos
-    C->>API: POST /v1/chat/completions (model: "ollama-local:mimo-v2.6-9b")
+    C->>API: POST /v1/chat/completions (model: "ollama-local:<modelo-local>")
     API->>HR: Solo valida reglas duras (privacidad, contexto, cuota, RPM)
     alt Viola regla dura (ej. private → cloud)
         HR-->>API: Rechazo
@@ -112,8 +112,8 @@ sequenceDiagram
 | `dispatcher/health.py` | *Circuit breaker* en memoria que bloquea temporalmente modelos con fallos repetidos. |
 | `dispatcher/executor.py` | Ejecuta las llamadas, aplica backoff exponencial ante `429`/`503` y coordina el escalado entre candidatos. |
 | `validation/validator.py` | Valida JSON estricto, JSON Schema, longitud mínima, ausencia de respuesta vacía y comprobaciones del cliente. |
-| `providers/ollama.py` | Adaptador nativo a Ollama `POST /api/chat` con métricas exactas y `think: false` por defecto en `qwen3`, `mimo-v2.6` y `gemma4`. |
-| `providers/openai_compatible.py` | Adaptador genérico para Gemini (OpenAI-compat), OpenAI y cualquier gateway compatible. |
+| `providers/ollama.py` | Adaptador nativo a Ollama `POST /api/chat` con métricas exactas y `think: false` por defecto en familias con razonamiento. |
+| `providers/openai_compatible.py` | Adaptador genérico para APIs cloud compatibles con OpenAI (ej.: Gemini, OpenAI, etc.) y cualquier gateway propio. |
 | `config/catalog.py`, `config/secrets.py` | Catálogo dinámico de API gateways y modelos en SQLite, cifrado Fernet de claves de proveedor y descubrimiento en vivo. |
 | `config/pricing_sync.py` | Sincronización de tarifas y especificaciones desde catálogo público con caché local offline. |
 | `ledger/budget.py`, `ledger/quota.py` | Contabilidad de gasto por app/modelo/periodo, presupuestos con bloqueo y seguimiento de cuotas. |
@@ -153,5 +153,4 @@ sequenceDiagram
 ## 6. Documentación relacionada
 
 - [Guía de Integración](integration-guide.md) — ejemplos paso a paso en `curl` y Python (incluyendo `estimate`, `confirm` y forzar modelo).
-- [Decisiones de Arquitectura (ADRs)](decisions/README.md) — `ADR-001` a `ADR-010`.
-- [Estudio empírico de modelos locales en DACNAS](benchmarks/dacnas-n150-ollama-2026-12.md) — por qué el modelo local actual es `mimo-v2.6:9b`.
+- [Decisiones de Arquitectura (ADRs)](decisions/README.md) — historial de decisiones de diseño.
