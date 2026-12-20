@@ -10,13 +10,7 @@
 El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la arquitectura de **API Gateways dinámicos en SQLite con credenciales cifradas**, la **migración del modelo local a `mimo-v2.6:9b`** y la **documentación visual genérica** ([docs/architecture.md](docs/architecture.md)). Tests actuales: **52/52 en verde**, `ruff` y `mypy` a 0 errores.
 
 ### Estado de revisión del panel `/ui`
-- **Pestaña *Modelos y Aprendizaje*:**
-  - **1. API Gateways:** ✅ **Cerrado** (alta/edición/rotación de API keys cifradas con Fernet en SQLite, descubrimiento en vivo y conteos).
-  - **2. Modelos registrados:** ✅ **Verificado:**
-    - `POST /v1/router/models/sync-pricing` probado con caché local `data/pricing_catalog_cache.json`. *(Si usas capa gratuita en algún modelo cloud, se puede marcar `0/0` verificado desde `Editar`.)*
-    - **Probar SSE en cloud y con `nonce` sin caché en Ollama:** ✅ `ok`, estado `measured` y `unverified_fields=[]`.
-  - **3. Shadow Mode y Cola en vivo:** pendiente de revisar.
-- **Resto de pestañas de `/ui`:** pendientes de revisar (*Resumen y Gasto*, *Decisiones*, *Probador (Estimate)*, *Claves API*).
+- ✅ **Cerrado:** revisadas y validadas todas las pestañas de `/ui` (*Resumen y Gasto*, *Decisiones*, *Modelos y Aprendizaje* —incluyendo *API Gateways*, *Modelos registrados* con `sync-pricing`/`probe` `measured` y *Shadow Mode y Cola en vivo*—, *Probador (Estimate)* y *Claves API*).
 
 ---
 
@@ -47,10 +41,6 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 - [ ] **Analizar estadísticas reales acumuladas en SQLite:** revisar `/v1/router/usage`, `routing_decisions` y `execution_attempts` (volumen por app/modelo, latencias reales de `mimo-v2.6:9b`, incidencias `429`/`503` y timeouts).
 - [ ] **Fijar límites `requests_per_minute` reales y ajustar el encolado:** con los datos medidos, configurar topes por modelo en `/ui` → *Editar* y calibrar la cola según la capacidad real del entorno para **encolar en lugar de fallar** cuando se alcance el límite.
 - [ ] **Opcional (valorar con datos reales):** aplicar `tokens_per_minute`, respetar `Retry-After`/`retryDelay` de Gemini y reducir la imagen Docker (*multi-stage*).
-
-### En la UI y gestión de modelos
-- [ ] **Revisar apartado 3 de *Modelos y Aprendizaje*** (*Shadow Mode y Cola en vivo*) y el **resto de pestañas de `/ui`**: *Resumen y Gasto*, *Decisiones*, *Probador (Estimate)* y *Claves API*.
-- [ ] **Retomar la siguiente mejora pendiente** de UI/gestión del router que quedó aparcada.
 
 ### Opcional y evolución
 - [ ] **Opcional — limpiar `.env` local:** eliminar variables antiguas de proveedores si ya se gestionan cifradas en SQLite.
