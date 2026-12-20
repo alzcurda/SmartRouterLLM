@@ -1,13 +1,13 @@
 ﻿# TODO.md — Estado actual y próximos pasos de Smart Router LLM
 
-> **Última actualización:** 20/12/2026 · **Rama:** `main` · **Entorno de referencia:** `smart-router-llm` + `smart-router-ollama` (`mimo-v2.6:9b`, `num_ctx=8192`)
+> **Última actualización:** 21/12/2026 · **Rama:** `main` · **Entorno de referencia:** `smart-router-llm` + `smart-router-ollama` (`mimo-v2.6:9b`, `num_ctx=8192`, `OLLAMA_KEEP_ALIVE=-1`)
 > **Panel web:** `http://<host>:8088/ui` (`healthy`, `0` alertas)
 
 ---
 
 ## 1. Dónde nos hemos quedado
 
-El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la arquitectura de **API Gateways dinámicos en SQLite con credenciales cifradas**, la **migración del modelo local a `mimo-v2.6:9b`** y la **documentación visual genérica** ([docs/architecture.md](docs/architecture.md)). Tests actuales: **52/52 en verde**, `ruff` y `mypy` a 0 errores.
+El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la arquitectura de **API Gateways dinámicos en SQLite con credenciales cifradas**, la **migración del modelo local a `mimo-v2.6:9b`** y la **documentación visual genérica** ([docs/architecture.md](docs/architecture.md)). Tests actuales: **65/65 en verde**, `ruff` y `mypy` a 0 errores.
 
 ### Estado de revisión del panel `/ui`
 - ✅ **Cerrado:** revisadas y validadas todas las pestañas de `/ui` (*Resumen y Gasto*, *Decisiones*, *Modelos y Aprendizaje* —incluyendo *API Gateways*, *Modelos registrados* con `sync-pricing`/`probe` `measured` y *Shadow Mode y Cola en vivo*—, *Probador (Estimate)* y *Claves API*).
@@ -28,6 +28,7 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 - [x] **ADR-008:** tabla `discovered_models` + Bandeja en `/ui`, filtrado Gemini nativo sin no-chat, auto-deshabilitado en `404` / `429` sin cuota, timeouts descriptivos, probe thinking-friendly y `ModelHealthTracker` en memoria.
 - [x] **ADR-009 → ADR-010 (Benchmark local en CPU de referencia + migración a `mimo-v2.6:9b`):** evaluados 12 modelos en 4 baterías aisladas; ganador **`mimo-v2.6:9b`** (`10/10`, `T3_think 3/3` exacto, `34/34` en tareas cortas, `vision=true`, `5,50 GiB` libres, `0` swap nuevo). Ampliado `_OLLAMA_THINKING_PREFIXES` (`52/52` tests), desplegado y verificado en vivo (`auto-private` + `probe` `healthy`, `0` alertas).
 - [x] **Documentación de arquitectura y uso humano genérica:** [docs/architecture.md](docs/architecture.md) con diagramas PNG y Mermaid, [docs/integration-guide.md](docs/integration-guide.md) con secciones claras de `estimate`/`confirm` y *passthrough* (forzar modelo concreto), y saneamiento de datos personales/locales del repositorio público.
+- [x] **Residencia permanente en RAM y respaldo local garantizado (Ollama):** `OLLAMA_KEEP_ALIVE=-1`, precarga automática al arranque (`SMART_ROUTER_OLLAMA_PRELOAD_ON_STARTUP=true`) y *watchdog* periódico cada `300 s` (`UNTIL: Forever` en `ollama ps`), más `escalation.always_fallback_to_local: true` para añadir el mejor modelo `free_local` elegible como último respaldo más allá de `max_escalations` respetando reglas duras y *passthrough* (`65/65` tests en verde).
 
 ---
 

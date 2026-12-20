@@ -110,9 +110,10 @@ sequenceDiagram
 | `dispatcher/queue.py` | `ModelAwareScheduler`: cola con prioridades (`interactive > normal > batch`) que agrupa peticiones del mismo modelo en Ollama. |
 | `dispatcher/rate_limit.py` | Límite local `requests_per_minute` por modelo (espera corta o escalado sin consumir cuota). |
 | `dispatcher/health.py` | *Circuit breaker* en memoria que bloquea temporalmente modelos con fallos repetidos. |
-| `dispatcher/executor.py` | Ejecuta las llamadas, aplica backoff exponencial ante `429`/`503` y coordina el escalado entre candidatos. |
+| `dispatcher/warmup.py` | Precarga automática al arranque (`SMART_ROUTER_OLLAMA_PRELOAD_ON_STARTUP`) y *watchdog* periódico *keep-warm* (`SMART_ROUTER_OLLAMA_KEEP_WARM_INTERVAL_S`) para mantener el modelo Ollama cargado con `keep_alive=-1`. |
+| `dispatcher/executor.py` | Ejecuta las llamadas, aplica backoff exponencial ante `429`/`503`, coordina el escalado entre candidatos y añade respaldo local garantizado (`always_fallback_to_local`, respetando reglas duras y *passthrough*). |
 | `validation/validator.py` | Valida JSON estricto, JSON Schema, longitud mínima, ausencia de respuesta vacía y comprobaciones del cliente. |
-| `providers/ollama.py` | Adaptador nativo a Ollama `POST /api/chat` con métricas exactas y `think: false` por defecto en familias con razonamiento. |
+| `providers/ollama.py` | Adaptador nativo a Ollama `POST /api/chat` con métricas exactas, `think: false` por defecto en familias con razonamiento, soporte de `keep_alive`, consulta de `/api/ps` y precarga con `/api/generate`. |
 | `providers/openai_compatible.py` | Adaptador genérico para APIs cloud compatibles con OpenAI (ej.: Gemini, OpenAI, etc.) y cualquier gateway propio. |
 | `config/catalog.py`, `config/secrets.py` | Catálogo dinámico de API gateways y modelos en SQLite, cifrado Fernet de claves de proveedor y descubrimiento en vivo. |
 | `config/pricing_sync.py` | Sincronización de tarifas y especificaciones desde catálogo público con caché local offline. |
@@ -146,7 +147,7 @@ sequenceDiagram
 
 - **Privacidad no negociable:** cualquier petición con `model: "auto-private"`, `privacy: "private"`/`"restricted"` o cabecera `x-local-only: true` **nunca** se envía a un proveedor cloud, ni en modo automático, ni al escalar, ni al forzar un modelo concreto.
 - **Claves cifradas:** las API keys de los clientes se guardan como hash **SHA-256** en SQLite; las claves de los proveedores cloud se cifran con **Fernet** usando la clave maestra `SMART_ROUTER_API_KEY`. Ninguna clave aparece en logs.
-- **Degradación controlada:** si un modelo falla con `429`/`503`, se reintenta en el mismo modelo con backoff antes de escalar al siguiente candidato (salvo en *passthrough*, donde no se cambia de modelo sin permiso del cliente).
+- **Degradación controlada:** si un modelo falla con `429`/`503`, se reintenta en el mismo modelo con backoff antes de escalar al siguiente candidato (salvo en *passthrough*, donde no se cambia de modelo sin permiso del cliente). En enrutado automático (`escalation.always_fallback_to_local: true`), si los candidatos cloud agotan `max_escalations`, se añade automáticamente al final el mejor modelo local (`free_local`) elegible como último respaldo, siempre respetando todas las reglas duras (contexto, capacidades, `min_quality` y `max_latency_s`).
 
 ---
 
