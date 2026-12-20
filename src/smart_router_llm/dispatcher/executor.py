@@ -28,7 +28,12 @@ from smart_router_llm.schemas.openai import (
     SmartRouterResponseMetadata,
     UsageStats,
 )
-from smart_router_llm.schemas.routing import CandidateEstimate, RoutingMetadata, RoutingPlan
+from smart_router_llm.schemas.routing import (
+    CandidateEstimate,
+    CostType,
+    RoutingMetadata,
+    RoutingPlan,
+)
 from smart_router_llm.telemetry.store import (
     AttemptRecord,
     DecisionRecord,
@@ -119,6 +124,28 @@ class RequestDispatcher:
         """Expose the shared per-model requests-per-minute limiter."""
         return self._rate_limiter
 
+    def _select_candidates(
+        self, plan: RoutingPlan, allow_escalation: bool
+    ) -> list[CandidateEstimate]:
+        esc_cfg = self._policies.escalation
+        max_attempts = 1 + (esc_cfg.max_escalations if allow_escalation else 0)
+        selected = list(plan.candidates[:max_attempts])
+        if not allow_escalation or not esc_cfg.always_fallback_to_local:
+            return selected
+
+        def _is_local(cand: CandidateEstimate) -> bool:
+            model = self._registry.get_model(cand.model_id)
+            return model is not None and model.cost.type == CostType.FREE_LOCAL
+
+        if any(_is_local(c) for c in selected):
+            return selected
+
+        for extra in plan.candidates[max_attempts:]:
+            if _is_local(extra):
+                selected.append(extra)
+                break
+        return selected
+
     async def dispatch(
         self,
         plan: RoutingPlan,
@@ -173,8 +200,7 @@ class RequestDispatcher:
 
         esc_cfg = self._policies.escalation
         allow_escalation = esc_cfg.enabled and metadata.allow_escalation and not plan.is_passthrough
-        max_attempts = 1 + (esc_cfg.max_escalations if allow_escalation else 0)
-        selected_candidates = plan.candidates[:max_attempts]
+        selected_candidates = self._select_candidates(plan, allow_escalation)
 
         initial_est_cost = selected_candidates[0].estimated_cost_eur.expected
         cost_cap = (
@@ -224,13 +250,14 @@ class RequestDispatcher:
             if (
                 idx > 0
                 and cost_cap is not None
+                and cand.estimated_cost_eur.expected > 0.0
                 and total_cost_eur + cand.estimated_cost_eur.expected > cost_cap
             ):
                 last_error_msg = (
                     f"Escalado detenido antes de '{cand.model_id}' por techo de coste "
                     f"({cost_cap:.4f} EUR)."
                 )
-                break
+                continue
 
             attempt_id = new_id()
             attempt_started_iso = utc_now_iso()
@@ -528,10 +555,10 @@ class RequestDispatcher:
         # Pick the first candidate with a free local requests/min slot (pre-first-token fallback)
         esc_cfg = self._policies.escalation
         allow_escalation = esc_cfg.enabled and metadata.allow_escalation and not plan.is_passthrough
-        max_attempts = 1 + (esc_cfg.max_escalations if allow_escalation else 0)
+        selected_candidates = self._select_candidates(plan, allow_escalation)
         chosen: tuple[int, CandidateEstimate, ModelEntry] | None = None
         last_limit_msg = "Ningún candidato disponible para streaming."
-        for idx, option in enumerate(plan.candidates[:max_attempts]):
+        for idx, option in enumerate(selected_candidates):
             option_model = self._registry.get_model(option.model_id)
             if option_model is None:
                 continue

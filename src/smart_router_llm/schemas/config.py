@@ -360,6 +360,9 @@ class EscalationConfig(BaseModel):
 
     enabled: bool = True
     max_escalations: int = Field(default=2, ge=0)
+    # Always append the highest-ranked eligible free_local model as final fallback
+    # when cloud candidates exhaust max_escalations (still honoring all hard rules).
+    always_fallback_to_local: bool = True
     max_total_cost_multiplier: float = Field(default=3.0, ge=1.0)
     cascade_mode: bool = False
     retry_on: list[str] = Field(

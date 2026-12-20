@@ -74,6 +74,7 @@ heuristics:
 escalation:
   enabled: true
   max_escalations: 2
+  always_fallback_to_local: true  # Añade el mejor modelo free_local elegible como último respaldo
   max_total_cost_multiplier: 3.0  # Techo relativo sobre el coste estimado inicial
   cascade_mode: false             # true = intentar siempre el candidato barato primero y escalar si falla validación
   retry_on:
