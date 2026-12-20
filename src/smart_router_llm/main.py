@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -22,6 +23,7 @@ from smart_router_llm.config.loader import (
 from smart_router_llm.dispatcher.executor import RequestDispatcher
 from smart_router_llm.dispatcher.health import ModelHealthTracker
 from smart_router_llm.dispatcher.queue import ModelAwareScheduler
+from smart_router_llm.dispatcher.warmup import run_ollama_keep_warm_loop
 from smart_router_llm.learning.calibrator import apply_calibrations_to_registry
 from smart_router_llm.learning.classifier import LearnedRoutingArtifact
 from smart_router_llm.ledger.budget import BudgetLedger
@@ -30,6 +32,7 @@ from smart_router_llm.policy.base import Scorer
 from smart_router_llm.policy.engine import HeuristicScorer, PolicyEngine
 from smart_router_llm.policy.learned_scorer import LearnedScorer
 from smart_router_llm.policy.shadow import ShadowEvaluator
+from smart_router_llm.providers.ollama import OllamaAdapter
 from smart_router_llm.providers.registry import ProviderRegistry
 from smart_router_llm.schemas.config import (
     ModelRegistryConfig,
@@ -118,7 +121,7 @@ def create_app(
             scheduler=scheduler,
             store=store,
         )
-        providers = ProviderRegistry(client=client)
+        providers = ProviderRegistry(client=client, ollama_keep_alive=cfg.ollama_keep_alive)
         dispatcher = RequestDispatcher(
             registry=loaded_registry,
             policies=loaded_policies,
@@ -145,9 +148,29 @@ def create_app(
         app.state.providers = providers
         app.state.dispatcher = dispatcher
 
+        warmup_task: asyncio.Task[None] | None = None
+        if cfg.ollama_preload_on_startup or cfg.ollama_keep_warm_interval_s > 0:
+            ollama_adapter = providers.get("ollama")
+            if isinstance(ollama_adapter, OllamaAdapter):
+                warmup_task = asyncio.create_task(
+                    run_ollama_keep_warm_loop(
+                        registry=loaded_registry,
+                        adapter=ollama_adapter,
+                        scheduler=scheduler,
+                        keep_alive=cfg.ollama_keep_alive,
+                        preload_on_startup=cfg.ollama_preload_on_startup,
+                        interval_s=cfg.ollama_keep_warm_interval_s,
+                    ),
+                    name="ollama-keep-warm",
+                )
+        app.state.ollama_warmup_task = warmup_task
+
         try:
             yield
         finally:
+            if warmup_task is not None:
+                warmup_task.cancel()
+                await asyncio.gather(warmup_task, return_exceptions=True)
             await store.close()
             if owns_client:
                 await client.aclose()

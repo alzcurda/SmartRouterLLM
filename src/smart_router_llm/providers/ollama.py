@@ -19,10 +19,35 @@ from smart_router_llm.providers.base import (
     ProviderTimeoutError,
     resolve_auth_headers,
 )
-from smart_router_llm.schemas.config import ModelEntry
+from smart_router_llm.schemas.config import AuthConfig, ModelEntry
 from smart_router_llm.schemas.openai import ChatCompletionRequest
 
 _OLLAMA_THINKING_PREFIXES: tuple[str, ...] = ("qwen3", "mimo-v2.6", "gemma4")
+
+
+def parse_ollama_keep_alive(value: int | str | None) -> int | str | None:
+    """Normalize Ollama `keep_alive` values (e.g. '-1', '0', '5m', 300)."""
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    digits = cleaned[1:] if cleaned.startswith("-") else cleaned
+    if digits.isascii() and digits.isdigit():
+        return int(cleaned)
+    return cleaned
+
+
+def ollama_model_matches(loaded_name: str, provider_model: str) -> bool:
+    """Return True if an Ollama `/api/ps` model name matches the configured tag."""
+
+    def _norm(name: str) -> str:
+        cleaned = name.strip().lower()
+        return cleaned if ":" in cleaned else f"{cleaned}:latest"
+
+    return _norm(loaded_name) == _norm(provider_model)
 
 
 def _is_ollama_thinking_model(provider_model: str) -> bool:
@@ -104,8 +129,14 @@ def _normalize_ollama_tool_calls(raw_calls: Any) -> list[dict[str, Any]] | None:
 class OllamaAdapter(ProviderAdapter):
     """Thin async adapter for Ollama native `/api/chat` endpoint."""
 
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        keep_alive: int | str | None = None,
+    ) -> None:
         self._client = client
+        self._keep_alive = parse_ollama_keep_alive(keep_alive)
 
     def _build_payload(
         self, model: ModelEntry, request: ChatCompletionRequest, stream: bool
@@ -138,7 +169,101 @@ class OllamaAdapter(ProviderAdapter):
             # Avoid burning CPU tokens in hidden thinking chains or returning empty content
             # on structured JSON extraction and short router health probes.
             payload["think"] = False
+        if self._keep_alive is not None:
+            payload["keep_alive"] = self._keep_alive
         return payload
+
+    async def list_loaded_models(
+        self,
+        endpoint: str,
+        *,
+        auth: AuthConfig | None = None,
+        timeout_s: float = 10.0,
+    ) -> list[str]:
+        """Query Ollama `GET /api/ps` and return the names of models currently in memory."""
+        url = f"{endpoint.rstrip('/')}/api/ps"
+        headers = resolve_auth_headers(auth) if auth is not None else {}
+        try:
+            response = await self._client.get(
+                url,
+                headers=headers,
+                timeout=httpx.Timeout(timeout_s, connect=10.0),
+            )
+        except httpx.TimeoutException as exc:
+            detail = str(exc).strip()
+            suffix = f": {detail}" if detail else ""
+            raise ProviderTimeoutError(
+                f"Timeout ({type(exc).__name__} tras {timeout_s:g}s) "
+                f"consultando /api/ps en Ollama{suffix}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"Error de red consultando /api/ps en Ollama: {exc}") from exc
+
+        if response.status_code >= 400:
+            raise ProviderHTTPError(
+                f"Ollama /api/ps devolvió HTTP {response.status_code}: {response.text[:300]}",
+                http_status=response.status_code,
+            )
+
+        data = response.json()
+        raw_models = data.get("models") or []
+        names: list[str] = []
+        if isinstance(raw_models, list):
+            for item in raw_models:
+                if isinstance(item, dict):
+                    name = item.get("name") or item.get("model")
+                    if name:
+                        names.append(str(name))
+        return names
+
+    async def warmup(
+        self,
+        model: ModelEntry,
+        *,
+        keep_alive: int | str | None = None,
+    ) -> int | None:
+        """Preload `model` into Ollama memory using an empty `/api/generate` call."""
+        effective_keep_alive = (
+            parse_ollama_keep_alive(keep_alive) if keep_alive is not None else self._keep_alive
+        )
+        url = f"{model.resolved_endpoint.rstrip('/')}/api/generate"
+        headers = resolve_auth_headers(model.resolved_auth)
+        payload: dict[str, Any] = {
+            "model": model.provider_model,
+            "prompt": "",
+            "stream": False,
+        }
+        if effective_keep_alive is not None:
+            payload["keep_alive"] = effective_keep_alive
+
+        timeout_s = min(model.limits.timeout_s, 300.0)
+        try:
+            response = await self._client.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=httpx.Timeout(timeout_s, connect=15.0),
+            )
+        except httpx.TimeoutException as exc:
+            detail = str(exc).strip()
+            suffix = f": {detail}" if detail else ""
+            raise ProviderTimeoutError(
+                f"Timeout ({type(exc).__name__} tras {timeout_s:g}s) "
+                f"precargando Ollama ({model.id}){suffix}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"Error de red precargando Ollama ({model.id}): {exc}") from exc
+
+        if response.status_code == 429:
+            raise ProviderRateLimitError(f"Ollama limitó la tasa (HTTP 429) para {model.id}")
+        if response.status_code >= 400:
+            raise ProviderHTTPError(
+                f"Ollama devolvió HTTP {response.status_code}: {response.text[:300]}",
+                http_status=response.status_code,
+            )
+
+        data = response.json()
+        return _ns_to_ms(data.get("load_duration"))
 
     async def complete(
         self,

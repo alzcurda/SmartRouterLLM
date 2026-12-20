@@ -542,3 +542,6 @@ class RuntimeSettings(BaseSettings):
     models_config: str = "config/models.yaml"
     policies_config: str = "config/policies.yaml"
     db_path: str = "data/smart_router.db"
+    ollama_preload_on_startup: bool = False
+    ollama_keep_alive: str | None = None
+    ollama_keep_warm_interval_s: int = Field(default=0, ge=0)

@@ -12,10 +12,15 @@ from smart_router_llm.providers.openai_compatible import OpenAICompatibleAdapter
 class ProviderRegistry:
     """Extensible registry of provider adapters."""
 
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        ollama_keep_alive: int | str | None = None,
+    ) -> None:
         openai_compat = OpenAICompatibleAdapter(client)
         self._adapters: dict[str, ProviderAdapter] = {
-            "ollama": OllamaAdapter(client),
+            "ollama": OllamaAdapter(client, keep_alive=ollama_keep_alive),
             "gemini": openai_compat,
             "openai": openai_compat,
             "openai_compatible": openai_compat,

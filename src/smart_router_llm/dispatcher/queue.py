@@ -75,6 +75,21 @@ class ModelAwareScheduler:
         pool = self._pools.get(self._pool_key(model))
         return pool is not None and pool.last_loaded_model == model.provider_model
 
+    def mark_model_warm(self, model: ModelEntry) -> None:
+        """Record `model` as the currently loaded warm model on its Ollama endpoint."""
+        if model.provider != "ollama":
+            return
+        pool = self._get_pool(model)
+        pool.last_loaded_model = model.provider_model
+
+    def is_pool_busy(self, model: ModelEntry) -> bool:
+        """Return True if the model's pool has an active request or queued waiter."""
+        pool = self._pools.get(self._pool_key(model))
+        return bool(
+            pool is not None
+            and (pool.active_count > 0 or any(not w.cancelled for w in pool.waiters))
+        )
+
     def estimate_wait_s(
         self, model: ModelEntry, traffic_class: TrafficClass = TrafficClass.NORMAL
     ) -> EstimateRange:
