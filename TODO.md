@@ -39,14 +39,20 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 
 ## 3. Próximos pasos (por orden de prioridad)
 
+### Prioridad actual — Conectar clientes
+- [ ] **Conectar todas las aplicaciones cliente a Smart Router LLM:** crear una API key dedicada con rol `client` por aplicación en `/ui` → *Claves API* y apuntarlas a `http://smart-router-llm:8088/v1` (usando los alias `auto*` y `auto-private` / `x-local-only: true` para datos sensibles).
+
+### Recordatorio — Revisión de datos reales (a partir del 22–23/12/2026, tras 2–3 días de tráfico real)
+> *En pausa hasta que todas las aplicaciones cliente lleven 2–3 días pasando por SRL (incluido tráfico real en `mimo-v2.6:9b`).*
+- [ ] **Analizar estadísticas reales acumuladas en SQLite:** revisar `/v1/router/usage`, `routing_decisions` y `execution_attempts` (volumen por app/modelo, latencias reales de `mimo-v2.6:9b`, incidencias `429`/`503` y timeouts).
+- [ ] **Fijar límites `requests_per_minute` reales y ajustar el encolado:** con los datos medidos, configurar topes por modelo en `/ui` → *Editar* y calibrar la cola según la capacidad real del entorno para **encolar en lugar de fallar** cuando se alcance el límite.
+- [ ] **Opcional (valorar con datos reales):** aplicar `tokens_per_minute`, respetar `Retry-After`/`retryDelay` de Gemini y reducir la imagen Docker (*multi-stage*).
+
 ### En la UI y gestión de modelos
-- [ ] **Fijar en `/ui` → *Editar* el límite de peticiones/min** de cada modelo cloud según el límite vigente de tu tier.
-- [ ] **Opcional:** aplicar `tokens_per_minute`, respetar `Retry-After`/`retryDelay` de Gemini y reducir la imagen Docker (multi-stage).
 - [ ] **Revisar apartado 3 de *Modelos y Aprendizaje*** (*Shadow Mode y Cola en vivo*) y el **resto de pestañas de `/ui`**: *Resumen y Gasto*, *Decisiones*, *Probador (Estimate)* y *Claves API*.
 - [ ] **Retomar la siguiente mejora pendiente** de UI/gestión del router que quedó aparcada.
 
-### Integración y operación
-- [ ] **Conectar el primer cliente real:** crear una API key con rol `client` en la pestaña *Claves API* y apuntar las aplicaciones cliente a `http://smart-router-llm:8088/v1`.
+### Opcional y evolución
 - [ ] **Opcional — limpiar `.env` local:** eliminar variables antiguas de proveedores si ya se gestionan cifradas en SQLite.
 - [ ] **Opcional — calibrar y entrenar con datos reales:** tras acumular tráfico real, etiquetar decisiones y ejecutar `Calibrar desde SQLite` + `Entrenar LearnedScorer` en modo sombra (*shadow mode*).
 
