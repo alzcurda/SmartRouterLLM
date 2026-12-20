@@ -2,6 +2,8 @@
 
 Smart Router LLM expone una API compatible con OpenAI (`POST /v1/chat/completions`, `GET /v1/models`) y un conjunto de endpoints de control (`/v1/router/*`) y panel web (`/ui`).
 
+> Para ver el mapa visual de componentes y diagramas de secuencia (*quién llama a quién y qué devuelve qué*), consulta [docs/architecture.md](architecture.md).
+
 ---
 
 ## 1. Endpoints de conexión
@@ -87,7 +89,117 @@ Cada respuesta incluye cabeceras explicativas (`X-SmartRouter-Decision-Id`, `X-S
 
 ---
 
-## 4. Claves API multiusuario / por aplicación
+## 4. Consultar primero qué modelo elegirá SRL (sin ejecutarlo)
+
+Si antes de lanzar una petición quieres saber **dónde se ejecutaría, cuánto costaría y cuánto tardaría**, llama a **`POST /v1/router/estimate`** (o envía `"smart_router": {"mode": "estimate"}` / cabecera `X-SmartRouter-Mode: estimate` a `/v1/chat/completions`). **No llama a ningún LLM** y cuesta `0,00 EUR`.
+
+```bash
+curl -s -X POST http://192.168.1.147:8088/v1/router/estimate \
+  -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "auto",
+    "messages": [{"role": "user", "content": "Extrae los importes de este PDF en JSON."}],
+    "response_format": {"type": "json_object"},
+    "smart_router": {"task_type": "extraction", "traffic_class": "batch"}
+  }'
+```
+
+**Qué devuelve (`200 OK`):**
+
+```json
+{
+  "decision_id": "dec_...",
+  "status": "estimated",
+  "recommended_model": "ollama-local:mimo-v2.6-9b",
+  "summary_es": "Recomendado 'ollama-local:mimo-v2.6-9b': coste ~0.0000–0.0000 EUR, latencia ~40–75 s...",
+  "options": [
+    {
+      "model_id": "ollama-local:mimo-v2.6-9b",
+      "provider": "ollama",
+      "cost_type": "free_local",
+      "estimated_cost_eur": {"min": 0.0, "expected": 0.0, "max": 0.0},
+      "estimated_latency_s": {"min": 38.0, "expected": 52.0, "max": 75.0},
+      "expected_quality": 0.84,
+      "score": 0.81,
+      "reason": "Prioridad 'balanced', tarea 'extraction'..."
+    }
+  ],
+  "rejected": [
+    {
+      "model_id": "gemini-default:gemini-4-helium",
+      "rule": "privacy",
+      "reason": "Privacidad 'private' no autorizada..."
+    }
+  ]
+}
+```
+
+- Con Python (`httpx`), solo cambia la URL a `http://smart-router-llm:8088/v1/router/estimate`.
+- Para estimar un lote completo de peticiones: **`POST /v1/router/estimate/batch`**.
+- También puedes probarlo de forma visual desde `/ui` → pestaña **Probador (Estimate)**.
+
+### Confirmación en 2 pasos (`mode: "confirm"`)
+
+Si prefieres enviar el prompt una sola vez y decidir **al vuelo** si aprobar, cambiar de modelo o cancelar cuando supere un umbral de coste o latencia:
+
+1. Envía `POST /v1/chat/completions` con `"smart_router": {"mode": "confirm"}`.
+2. Si supera el umbral, SRL responde **`202 Accepted`** con `decision_id`, `options[]` y `confirm_url`.
+3. Ejecuta o cancela **sin reenviar el prompt**:
+
+```bash
+# Aprobar el modelo recomendado:
+curl -s -X POST http://192.168.1.147:8088/v1/router/confirm/<decision_id> \
+  -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"action": "approve"}'
+
+# O cambiar de modelo sobre la marcha (o cancelar con {"action": "cancel"}):
+curl -s -X POST http://192.168.1.147:8088/v1/router/confirm/<decision_id> \
+  -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"action": "approve", "model_id": "ollama-local:mimo-v2.6-9b"}'
+```
+
+---
+
+## 5. Forzar un modelo concreto (saltarse el evaluador — *passthrough*)
+
+Si quieres comparar modelos, hacer pruebas controladas o exigir uno concreto, **no uses `auto`**: pasa el **`id` exacto** del modelo en el campo `"model"`.
+
+**Paso 1 — Consultar qué modelos están disponibles:**
+
+```bash
+curl -s http://192.168.1.147:8088/v1/models \
+  -H "Authorization: Bearer $SMART_ROUTER_API_KEY"
+```
+
+**Paso 2 — Invocar ese modelo directamente (`curl` o SDK OpenAI):**
+
+```bash
+curl -s -X POST http://192.168.1.147:8088/v1/chat/completions \
+  -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "ollama-local:mimo-v2.6-9b",
+    "messages": [{"role": "user", "content": "Responde en una frase qué es Docker."}]
+  }'
+```
+
+```python
+resp = client.chat.completions.create(
+    model="ollama-local:mimo-v2.6-9b",  # o p. ej. "gemini-3.8-flash"
+    messages=[{"role": "user", "content": "Responde en una frase qué es Docker."}],
+)
+```
+
+> **Qué se salta y qué sigue activo en modo *passthrough*:**
+> - **Sí se salta:** el evaluador/*scorer* y el *fallback* a otros modelos (SRL invoca **únicamente** el modelo que pediste; si falla, te devuelve el error en lugar de cambiar de modelo a tus espaldas).
+> - **Sigue activo por seguridad (reglas duras):** si la petición lleva `privacy: "private"` o `x-local-only: true` e intentas forzar un modelo cloud, SRL la bloquea con **`403`**; también comprueba contexto máximo, capacidades (`json`, `tools`, `vision`), presupuesto y límite `requests_per_minute` (`429`).
+
+---
+
+## 6. Claves API multiusuario / por aplicación
 
 - **Clave maestra (`.env`):** `SMART_ROUTER_API_KEY` tiene rol `admin`.
 - **Claves por aplicación (SQLite):** desde el panel web (`/ui` → pestaña **Claves API**) o mediante:
@@ -103,7 +215,7 @@ La clave en claro se devuelve **una única vez** (en SQLite solo se almacena el 
 
 ---
 
-## 5. Evaluación de *golden sets*, calibración y *shadow mode*
+## 7. Evaluación de *golden sets*, calibración y *shadow mode*
 
 ```bash
 # 1. Estimar presupuesto de un lote antes de gastar tokens
@@ -121,7 +233,7 @@ smart-router-eval --url http://192.168.1.147:8088 train
 
 ---
 
-## 6. Observabilidad y alertas
+## 8. Observabilidad y alertas
 
 - **Panel web:** `GET /ui` (resumen, gasto, decisiones, etiquetado en 1 clic, modelos, probador `estimate` y gestión de claves).
 - **Alertas activas:** `GET /v1/router/alerts` (presupuesto, cuotas, tasa alta de escalados, datos `unverified`).
@@ -130,7 +242,7 @@ smart-router-eval --url http://192.168.1.147:8088 train
 
 ---
 
-## 7. Plantilla de contexto para agentes (`AGENTS.md`)
+## 9. Plantilla de contexto para agentes (`AGENTS.md`)
 
 La regla global aplicable a todos los proyectos está configurada en `~/.gemini/config/rules/smart-router-llm.md`. En el `AGENTS.md` de cada aplicación cliente solo hace falta documentar sus particularidades (sus `tag`s, qué datos son privados y qué flujos son `batch` vs `interactive`).
 

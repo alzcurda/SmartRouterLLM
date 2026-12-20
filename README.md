@@ -2,6 +2,8 @@
 
 Router y gateway ligero de modelos de IA compatible con la API de OpenAI: un único endpoint (`model: "auto"`) que elige automáticamente entre modelos locales (Ollama en CPU) y APIs cloud (Gemini, OpenAI-compatible, etc.) según privacidad, capacidades, coste, latencia y calidad.
 
+![Arquitectura general de Smart Router LLM](docs/images/architecture-overview.png)
+
 ## Estado del proyecto
 
 - **Fase 0 — Investigación y decisiones:** completada ([ADRs](docs/decisions/README.md), prototipos YAML y JSON Schema).
@@ -46,8 +48,8 @@ docker compose -f docker/docker-compose.yml --env-file .env up -d --build
 **Enrutado automático (`auto`):**
 
 ```bash
-curl -X POST http://127.0.0.1:8080/v1/chat/completions \
-  -H "Authorization: Bearer $SMART_ROUTER_DEFAULT_API_KEY" \
+curl -X POST http://127.0.0.1:8088/v1/chat/completions \
+  -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "auto",
@@ -58,8 +60,8 @@ curl -X POST http://127.0.0.1:8080/v1/chat/completions \
 **Datos privados (nunca salen a cloud):**
 
 ```bash
-curl -X POST http://127.0.0.1:8080/v1/chat/completions \
-  -H "Authorization: Bearer $SMART_ROUTER_DEFAULT_API_KEY" \
+curl -X POST http://127.0.0.1:8088/v1/chat/completions \
+  -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "auto-private",
@@ -68,16 +70,29 @@ curl -X POST http://127.0.0.1:8080/v1/chat/completions \
   }'
 ```
 
-**Estimación sin ejecutar (`mode: estimate`):**
+**Previsualizar qué modelo elegirá sin ejecutar (`POST /v1/router/estimate`):**
 
 ```bash
-curl -X POST http://127.0.0.1:8080/v1/chat/completions \
-  -H "Authorization: Bearer $SMART_ROUTER_DEFAULT_API_KEY" \
+curl -X POST http://127.0.0.1:8088/v1/router/estimate \
+  -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "auto",
-    "messages": [{"role": "user", "content": "Extrae entidades de este contrato."}],
-    "smart_router": {"mode": "estimate"}
+    "messages": [{"role": "user", "content": "Extrae entidades de este contrato."}]
+  }'
+```
+
+**Forzar un modelo concreto saltándose el evaluador (*passthrough*):**
+
+```bash
+# 1. Consulta los IDs exactos en GET /v1/models
+# 2. Pasa el model_id exacto en "model" (respeta reglas duras de privacidad)
+curl -X POST http://127.0.0.1:8088/v1/chat/completions \
+  -H "Authorization: Bearer $SMART_ROUTER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "ollama-local:mimo-v2.6-9b",
+    "messages": [{"role": "user", "content": "Responde en una frase qué es Docker."}]
   }'
 ```
 
@@ -91,8 +106,11 @@ pytest -v
 
 ## Documentación
 
+- [docs/architecture.md](docs/architecture.md) — arquitectura visual, diagramas de secuencia y mapa de componentes.
+- [docs/integration-guide.md](docs/integration-guide.md) — guía práctica de uso (`auto`, `estimate`, `confirm` y forzar modelo concreto).
 - [AGENTS.md](AGENTS.md) — visión, requisitos y hoja de ruta.
 - [docs/decisions/README.md](docs/decisions/README.md) — decisiones de arquitectura (ADRs).
+- [docs/benchmarks/dacnas-n150-ollama-2026-12.md](docs/benchmarks/dacnas-n150-ollama-2026-12.md) — estudio empírico de modelos locales en DACNAS.
 - [docs/schemas/request-metadata.schema.json](docs/schemas/request-metadata.schema.json) — contrato de metadatos de petición y estimación.
 
 ## Licencia
