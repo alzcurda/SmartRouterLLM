@@ -1,7 +1,7 @@
 ﻿# TODO.md — Estado actual y próximos pasos de Smart Router LLM
 
-> **Última actualización:** 19/12/2026 · **Rama:** `main` · **Entorno:** `smart-router-llm` + `smart-router-ollama` (`qwen3:8b`, `num_ctx=8192`)
-> **Entorno en vivo (DACNAS):** `http://192.168.1.147:8088/ui` (contenedor `smart-router-llm`, ~47–52 MiB RAM / 256 MiB, `healthy`)
+> **Última actualización:** 20/12/2026 · **Rama:** `main` · **Entorno:** `smart-router-llm` + `smart-router-ollama` (`mimo-v2.6:9b`, `num_ctx=8192`)
+> **Entorno en vivo (DACNAS):** `http://192.168.1.147:8088/ui` (contenedor `smart-router-llm`, ~47,6 MiB RAM / 256 MiB, `healthy`, `0` alertas)
 
 ---
 
@@ -23,7 +23,7 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 ### Estado actual desplegado en DACNAS (`192.168.1.147:8088`)
 - **Clave maestra única en `.env`:** `SMART_ROUTER_API_KEY` (autenticación admin + derivación de clave Fernet para cifrar en SQLite). Ya se eliminaron `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` y `OPENAI_API_KEY` del `.env` de DACNAS (`0` claves de proveedor en variables de entorno).
 - **API Gateways configurados en SQLite:**
-  1. `ollama-local` (**Ollama Local**): `http://ollama:11434`, sin clave, `1 disponible / 1 registrado` (`qwen3:8b`, `think=false` por defecto, `num_ctx=8192`, KV `q8_0`, `mem_limit: 11g`). Ver [estudio empírico en DACNAS](docs/benchmarks/dacnas-n150-ollama-2026-12.md) y [ADR-009](docs/decisions/ADR-009-modelo-local-unico-qwen3-8b-ollama.md).
+  1. `ollama-local` (**Ollama Local**): `http://ollama:11434`, sin clave, `1 disponible / 1 registrado` (`mimo-v2.6:9b`, `vision=true`, `think=false` por defecto, `num_ctx=8192`, KV `q8_0`, `mem_limit: 11g`, `probe` `healthy` `9,44`/`2,67 tok/s` `cold_load 17,43 s`, `unverified_fields=[]`). Ver [estudio empírico en DACNAS](docs/benchmarks/dacnas-n150-ollama-2026-12.md) y [ADR-010](docs/decisions/ADR-010-migracion-modelo-local-mimo-v2-6-9b.md).
   2. `gemini-default` (**Gemini API**): `https://generativelanguage.googleapis.com/v1beta/openai`, clave cifrada en SQLite (`Cifrada SQLite`, prefijo `AQ.Ab...Kw`), `73 disponibles / 3 registrados` (principal `gemini-3.8-flash` + respaldo `gemini-flash-fallback`).
 
 ---
@@ -41,10 +41,14 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 - [x] **Regla global de Antigravity:** `gemini-3.8-flash` fijado como modelo por defecto para cualquier llamada a la API de Gemini.
 - [x] **ADR-007 (revisión frente a propuesta externa "router ligero"):** backoff exponencial en el mismo modelo ante `429`/`503`, límite local `requests_per_minute` aplicado (editable en `/ui`) y cabecera `x-local-only: true` (**46/46 tests**). ✅ Desplegado y verificado en DACNAS (18/12: `x-local-only` → Ollama, passthrough cloud → `403`, valor inválido → `400`, ~46.6 MiB RAM).
 - [x] **ADR-008 (histórico de descubrimiento, salud de modelos y circuit breaker):** tabla `discovered_models` + Bandeja en `/ui`, filtrado Gemini nativo sin no-chat, auto-deshabilitado en `404` / `429` sin cuota, timeouts descriptivos, probe thinking-friendly y `ModelHealthTracker` en memoria (**50/50 tests**). ✅ Desplegado y verificado en DACNAS (18/12: ~46.95 MiB RAM, `36` chat / `39` no-chat filtrados, `31` en Bandeja, `argon` `404` y `carbon` `429` auto-deshabilitados, `helium` y `hydrogen` `healthy`).
+- [x] **ADR-010 (Benchmark local Ronda 2 + desempate → migración a `mimo-v2.6:9b`):** evaluados `ministral-3:8b`, `qwen3.5:9b`, `mimo-v2.6:9b` y `gemma4:12b-it-qat` + desempate L1–L5 frente a `qwen3:8b`. Ganador **`mimo-v2.6:9b`** (`10/10`, `T3_think 3/3` exacto `88,0 vs 76,5`, `34/34` en tareas cortas, `-10 %` a `-19 %` más rápido, `vision=true`, `5,50 GiB` libres, `0` swap nuevo). Actualizado `_OLLAMA_THINKING_PREFIXES` (`52/52` tests), desplegado y verificado en vivo en DACNAS (`auto-private` + `probe` `healthy`, `0` alertas, `38 GB` usados en `/`).
 
 ---
 
 ## 3. Próximos pasos (por orden de prioridad)
+
+### Benchmark local Ollama — Ronda 2 (completado)
+- [x] **Evaluar nuevos candidatos locales en DACNAS (cuantización Q4):** evaluados `ministral-3:8b` (`9/10`), `qwen3.5:9b` (`10/10`, `T3_think 0/3`, `33/34` L1–L5), `gemma4:12b-it-qat` (`10/10`, `3,83 GiB` libres, timeout en `T3_think`) y **`mimo-v2.6:9b`** (**`10/10`**, **`T3_think 3/3`** exacto `88,0 vs 76,5`, **`34/34`** L1–L5, `-10 %` a `-19 %` en tiempos, `vision=true`, `5,50 GiB` libres, `0` swap nuevo). Migrado en producción a **`mimo-v2.6:9b`**, eliminados los modelos descartados (`38 GB` usados / `409 GB` libres en `/`), ampliado `_OLLAMA_THINKING_PREFIXES` y documentado en [docs/benchmarks/dacnas-n150-ollama-2026-12.md](docs/benchmarks/dacnas-n150-ollama-2026-12.md) y [ADR-010](docs/decisions/ADR-010-migracion-modelo-local-mimo-v2-6-9b.md).
 
 ### En la UI y gestión de modelos
 - [ ] **Fijar en `/ui` → *Editar* el **límite peticiones/min** de cada modelo Gemini según el límite vigente de tu tier en AI Studio (no verificado en el repo).
@@ -73,4 +77,4 @@ El proyecto tiene **completadas las Fases 0, 1, 2, 3 y 4** de `AGENTS.md`, la ar
 
 - **Ruta en DACNAS:** `/home/dacnas/homelab/smart-router-llm` (`dacnas@192.168.1.147`)
 - **Panel web:** `http://192.168.1.147:8088/ui`
-- **Documentación clave:** [AGENTS.md](AGENTS.md) · [ADR-006](docs/decisions/ADR-006-catalogo-dinamico-gateways-sqlite.md) · [ADR-009](docs/decisions/ADR-009-modelo-local-unico-qwen3-8b-ollama.md) · [Estudio Ollama N150](docs/benchmarks/dacnas-n150-ollama-2026-12.md) · [Guía de integración](docs/integration-guide.md)
+- **Documentación clave:** [AGENTS.md](AGENTS.md) · [ADR-006](docs/decisions/ADR-006-catalogo-dinamico-gateways-sqlite.md) · [ADR-009](docs/decisions/ADR-009-modelo-local-unico-qwen3-8b-ollama.md) · [ADR-010](docs/decisions/ADR-010-migracion-modelo-local-mimo-v2-6-9b.md) · [Estudio Ollama N150](docs/benchmarks/dacnas-n150-ollama-2026-12.md) · [Guía de integración](docs/integration-guide.md)

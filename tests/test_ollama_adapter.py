@@ -45,11 +45,19 @@ def _sample_request() -> ChatCompletionRequest:
     )
 
 
-def test_ollama_payload_disables_thinking_for_qwen3_models() -> None:
+def test_ollama_payload_disables_thinking_for_thinking_models() -> None:
     adapter = OllamaAdapter(httpx.AsyncClient())
     req = _sample_request()
 
-    for tag in ("qwen3:8b", "qwen3:4b", "Qwen3:8B"):
+    for tag in (
+        "qwen3:8b",
+        "qwen3:4b",
+        "Qwen3:8B",
+        "qwen3.5:9b",
+        "mimo-v2.6:9b",
+        "MiMo-V2.6:9B",
+        "gemma4:12b-it-qat",
+    ):
         payload = adapter._build_payload(_make_ollama_model(tag), req, stream=False)
         assert payload["think"] is False
 
@@ -58,6 +66,6 @@ def test_ollama_payload_omits_think_for_non_thinking_models() -> None:
     adapter = OllamaAdapter(httpx.AsyncClient())
     req = _sample_request()
 
-    for tag in ("qwen2.5:3b", "gemma2:9b", "gemma3:4b"):
+    for tag in ("qwen2.5:3b", "gemma2:9b", "gemma3:4b", "ministral-3:8b"):
         payload = adapter._build_payload(_make_ollama_model(tag), req, stream=False)
         assert "think" not in payload

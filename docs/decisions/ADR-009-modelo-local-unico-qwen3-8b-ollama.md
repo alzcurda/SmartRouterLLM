@@ -1,6 +1,6 @@
 # ADR-009: Modelo local único `qwen3:8b` en Ollama y `think=false` por defecto
 
-- **Estado:** Aceptada
+- **Estado:** Reemplazada por [ADR-010](ADR-010-migracion-modelo-local-mimo-v2-6-9b.md)
 - **Fecha:** 2026-12-19
 - **Fase:** Post-Fase 4 (operación y calibración real en DACNAS)
 - **Evidencia empírica:** [Estudio de modelos locales en DACNAS (Intel N150)](../benchmarks/dacnas-n150-ollama-2026-12.md)

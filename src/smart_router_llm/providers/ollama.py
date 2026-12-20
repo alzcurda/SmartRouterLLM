@@ -22,7 +22,7 @@ from smart_router_llm.providers.base import (
 from smart_router_llm.schemas.config import ModelEntry
 from smart_router_llm.schemas.openai import ChatCompletionRequest
 
-_OLLAMA_THINKING_PREFIXES: tuple[str, ...] = ("qwen3",)
+_OLLAMA_THINKING_PREFIXES: tuple[str, ...] = ("qwen3", "mimo-v2.6", "gemma4")
 
 
 def _is_ollama_thinking_model(provider_model: str) -> bool:
