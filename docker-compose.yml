@@ -1,25 +1,24 @@
-# Smart Router LLM + Ollama — Docker Compose reproducible
+# Smart Router LLM + Ollama — Docker Compose reproducible (compatible con CasaOS)
 #
 # Redes:
 #   - `smart_router_net`: red interna aislada compartida únicamente con Ollama.
-#   - `proxy-network`: red externa opcional para conectar aplicaciones cliente
+#   - `proxy-network`: red externa para conectar aplicaciones cliente
 #     y un reverse proxy hacia `http://smart-router-llm:8088`.
 #
 # Uso:
-#   docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+#   docker compose up -d --build
 
 name: smart-router-llm
 
 services:
   smart-router-llm:
     build:
-      context: ..
+      context: .
       dockerfile: docker/Dockerfile
     container_name: smart-router-llm
     restart: unless-stopped
     env_file:
-      - path: ../.env
-        required: false
+      - .env
     environment:
       SMART_ROUTER_HOST: 0.0.0.0
       SMART_ROUTER_PORT: 8088
@@ -32,10 +31,10 @@ services:
       SMART_ROUTER_OLLAMA_KEEP_WARM_INTERVAL_S: "300"
       TZ: Europe/Madrid
     ports:
-      - "${SMART_ROUTER_BIND:-8088}:8088"
+      - '8088:8088'
     volumes:
-      - ../config:/app/config:ro
-      - ../data:/app/data
+      - ./config:/app/config:ro
+      - ./data:/app/data
     depends_on:
       - ollama
     networks:
@@ -83,12 +82,13 @@ x-casaos:
   architectures:
     - amd64
   main: smart-router-llm
-  author: smart-router-llm
+  author: dacnas
   category: Utilities
   description:
     en_us: Lightweight OpenAI-compatible AI model router (Ollama local + cloud APIs).
     es_es: Router ligero de modelos de IA compatible con OpenAI (Ollama local + APIs cloud).
-  developer: smart-router-llm
+  developer: alzcurda
+  icon: https://cdn-icons-png.flaticon.com/512/2103/2103633.png
   title:
     en_us: Smart Router LLM
     es_es: Smart Router LLM

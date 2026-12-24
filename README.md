@@ -40,7 +40,7 @@ smart-router-llm
 ### 3. Despliegue con Docker Compose (CasaOS / servidor Linux)
 
 ```bash
-docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+docker compose up -d --build
 ```
 
 ### 4. Ejemplos de petición
